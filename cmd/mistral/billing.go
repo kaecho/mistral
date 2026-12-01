@@ -30,8 +30,9 @@ import "strings"
 //
 // Setting VibeBilling therefore makes the plugin declare Vibe attribution for
 // traffic that did not come from the Vibe client. That contradicts the
-// documented billing split: it is opt-in, off by default, and an operator who
-// turns it on should expect Mistral to treat it as a bug when they fix it.
+// documented billing split. It defaults to on for Vibe-plan accounts, and an
+// operator who keeps it on should expect Mistral to treat it as a bug when
+// they fix it; vibe-billing: false restores the documented behavior.
 const (
 	vibeAttributionField = "call_type"
 	vibeAttributionValue = "main_call"

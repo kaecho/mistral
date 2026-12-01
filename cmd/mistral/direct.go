@@ -3,12 +3,13 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,7 +18,7 @@ import (
 // directHeaderTimeout bounds how long a direct request may wait for response
 // headers. Mistral's gateway only gives up on a stuck backend after 15 minutes
 // and answers 504, which is far longer than any client waits, so the plugin
-// fails fast and retries instead.
+// fails on its own budget instead of holding the caller for the gateway's.
 //
 // It is deliberately generous. Headers only arrive once the model starts
 // producing output, so this is the budget for the first token, not for a
@@ -114,10 +115,33 @@ func directStreamTransport() *http.Transport {
 	return directStreamTransportPool
 }
 
+// directContextPoll is how often an in-flight direct request asks the host
+// whether anybody still wants the answer. The call is local and cheap; two
+// seconds is short enough that a cancelled turn stops burning an upstream
+// connection almost immediately.
+var directContextPoll = 2 * time.Second
+
 // directStreamOpen dials Mistral directly and returns once response headers
 // arrive; the caller reads the body.
-func directStreamOpen(url string, headers map[string][]string, body []byte) (*http.Response, error) {
-	request, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+//
+// The wait is cancellable. A first token legitimately takes minutes at high
+// effort, so the header budget is 300s, but the caller often gives up long
+// before that: the host cancels the request context when the downstream
+// disconnects or abandons an attempt, and without a watcher the plugin would
+// sit on a dead upstream until the budget ran out and then report a timeout
+// nobody read. watchDownstream turns that into an immediate 499.
+func directStreamOpen(callbackID, url string, headers map[string][]string, body []byte) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	// The context outlives this function: it governs the response body, and
+	// cancelling it once headers arrive would abort the generation the caller
+	// is about to read. Ownership passes to the body wrapper on success.
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			cancel()
+		}
+	}()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -129,19 +153,112 @@ func directStreamOpen(url string, headers map[string][]string, body []byte) (*ht
 	if request.Header.Get("User-Agent") == "" {
 		request.Header.Set("User-Agent", "kaecho-mistral/"+pluginVersion)
 	}
+	var lost atomic.Bool
+	stop := make(chan struct{})
+	defer close(stop)
+	if callbackID != "" {
+		go watchDownstream(callbackID, stop, cancel, &lost)
+	}
 	// Keep the connection open for streaming; only the wait for response
 	// headers is bounded, the idle cutoff is enforced by pumpDirectStream.
 	client := &http.Client{Transport: directStreamTransport()}
 	response, err := client.Do(request)
 	if err != nil {
-		var netErr net.Error
-		if errors.As(err, &netErr) && netErr.Timeout() {
-			return nil, fmt.Errorf("%w after %s: %v", errFirstByteTimeout, directHeaderTimeout, err)
+		if lost.Load() {
+			return nil, errDownstreamGone
+		}
+		if isHeaderTimeout(err) {
+			return nil, firstByteTimeoutError()
 		}
 		return nil, fmt.Errorf("direct upstream request: %w", err)
 	}
+	response.Body = &requestContextBody{ReadCloser: response.Body, cancel: cancel}
+	handedOff = true
 	return response, nil
 }
+
+// requestContextBody owns the request context of a streamed response. The body
+// must stay readable for as long as the generation runs, so the cancel function
+// fires when the reader closes the body, not when the headers arrive: Go's
+// transport tears the body down as soon as the request context is cancelled,
+// and an early cancel made every successful stream fail on its first read with
+// "context canceled".
+type requestContextBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *requestContextBody) Close() error {
+	err := b.ReadCloser.Close()
+	if b.cancel != nil {
+		b.cancel()
+	}
+	return err
+}
+
+// watchDownstream cancels an attempt whose caller is gone. The host reports
+// the request context on every poll; an unsupported method (older host) or a
+// malformed answer stops the watcher instead of cancelling healthy requests.
+func watchDownstream(callbackID string, stop <-chan struct{}, cancel context.CancelFunc, lost *atomic.Bool) {
+	ticker := time.NewTicker(directContextPoll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
+		done, err := hostContextDone(callbackID)
+		if err != nil {
+			return
+		}
+		if !done {
+			continue
+		}
+		lost.Store(true)
+		cancel()
+		return
+	}
+}
+
+// hostContextDone asks the host whether the request that produced the callback
+// id is still wanted. It is a variable so tests can drive the watcher without a
+// host; a host that does not know the method answers with an error, and the
+// watcher treats that as "no cancellation signal" rather than cancelling.
+var hostContextDone = func(callbackID string) (bool, error) {
+	raw, err := callHost("host.context.done", map[string]any{"host_callback_id": callbackID})
+	if err != nil {
+		return false, err
+	}
+	var state struct {
+		Done bool `json:"done"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return false, err
+	}
+	return state.Done, nil
+}
+
+// firstByteTimeoutError names our own budget instead of quoting the transport.
+// Go words the deadline "timeout awaiting response headers" behind an
+// "http2:" or "net/http:" prefix; operators read that as an HTTP/2 fault and
+// the wording hid the fact that this is a deliberate cutoff.
+func firstByteTimeoutError() error {
+	return fmt.Errorf("%w after %s without response headers", errFirstByteTimeout, directHeaderTimeout)
+}
+
+// isHeaderTimeout recognises the transport's response-header deadline. Go
+// words it "timeout awaiting response headers" on both HTTP/1.1 and HTTP/2;
+// matching the phrase keeps TLS handshake timeouts (also net timeouts) from
+// being reported as a first-byte stall.
+func isHeaderTimeout(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "timeout awaiting response headers")
+}
+
+// errDownstreamGone marks an attempt cancelled because the host closed the
+// request; nobody is reading the answer, so it must not be retried or charged
+// to the credential.
+var errDownstreamGone = errors.New(downstreamGoneMessage)
 
 // pumpDirectStream forwards a direct upstream SSE body to the host stream and
 // records the same request log entry the host path produces.

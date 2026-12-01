@@ -1,8 +1,13 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -91,5 +96,119 @@ func TestDirectHeaderTimeoutFitsTheObservedTail(t *testing.T) {
 	}
 	if directHeaderTimeout > 600*time.Second {
 		t.Fatalf("directHeaderTimeout = %s, past the point where every attempt was already dead", directHeaderTimeout)
+	}
+}
+
+func TestIsHeaderTimeout(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{errors.New("http2: timeout awaiting response headers"), true},
+		{errors.New("net/http: timeout awaiting response headers"), true},
+		{errors.New("Post \"https://api.mistral.ai/...\": http2: timeout awaiting response headers"), true},
+		{errors.New("context canceled"), false},
+		{errors.New("dial tcp: i/o timeout"), false},
+		{nil, false},
+	}
+	for _, item := range cases {
+		if got := isHeaderTimeout(item.err); got != item.want {
+			t.Fatalf("isHeaderTimeout(%v) = %t, want %t", item.err, got, item.want)
+		}
+	}
+}
+
+// A first-byte timeout must read as a stall, not as a transport failure with
+// Go's HTTP/2 wording: that string sent earlier investigations after the wrong
+// bug and says nothing an operator can act on.
+func TestFirstByteTimeoutErrorWording(t *testing.T) {
+	err := firstByteTimeoutError()
+	if !errors.Is(err, errFirstByteTimeout) {
+		t.Fatalf("error = %v, want errFirstByteTimeout", err)
+	}
+	if strings.Contains(err.Error(), "http2") || strings.Contains(err.Error(), "net/http") {
+		t.Fatalf("error leaks the transport wording: %v", err)
+	}
+	if !strings.Contains(err.Error(), "without response headers") {
+		t.Fatalf("error does not name the stall: %v", err)
+	}
+}
+
+func TestWatchDownstreamCancelsOnHostDone(t *testing.T) {
+	previousPoll, previousDone := directContextPoll, hostContextDone
+	directContextPoll = 5 * time.Millisecond
+	hostContextDone = func(string) (bool, error) { return true, nil }
+	defer func() { directContextPoll, hostContextDone = previousPoll, previousDone }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var lost atomic.Bool
+	stop := make(chan struct{})
+	defer close(stop)
+	go watchDownstream("cb", stop, cancel, &lost)
+
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("watcher did not cancel the request")
+	}
+	if !lost.Load() {
+		t.Fatal("watcher cancelled without marking the loss")
+	}
+}
+
+// An older host answers the context call with an error. Cancelling then would
+// abort every healthy stream, so the watcher has to stand down.
+func TestWatchDownstreamStandsDownWithoutHostSupport(t *testing.T) {
+	previousPoll, previousDone := directContextPoll, hostContextDone
+	directContextPoll = 5 * time.Millisecond
+	hostContextDone = func(string) (bool, error) { return false, errors.New("unsupported host callback") }
+	defer func() { directContextPoll, hostContextDone = previousPoll, previousDone }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var lost atomic.Bool
+	stop := make(chan struct{})
+	defer close(stop)
+	go watchDownstream("cb", stop, cancel, &lost)
+
+	select {
+	case <-ctx.Done():
+		t.Fatal("watcher cancelled a healthy request")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if lost.Load() {
+		t.Fatal("watcher marked a healthy request lost")
+	}
+}
+
+// Headers arriving must not end the request: the response body is read later
+// by pumpDirectStream, and cancelling the request context when
+// directStreamOpen returns made every stream fail on its first read with
+// "context canceled" (status 502 in the request log).
+func TestDirectStreamOpenKeepsBodyReadable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write([]byte("data: first\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	response, err := directStreamOpen("", server.URL, nil, []byte(`{}`))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if !strings.Contains(string(body), "data: first") {
+		t.Fatalf("body = %q", body)
 	}
 }

@@ -7,7 +7,6 @@ import (
 
 const (
 	defaultBaseURL  = "https://api.mistral.ai/v1"
-	configPath      = "/CLIProxyAPI/config.yaml"
 	pluginConfigKey = "mistral"
 	// The native Mistral route validates the body against a literal schema and
 	// answers 422 for anything outside it. The OpenAI-compatible facade on the
@@ -38,9 +37,10 @@ type settings struct {
 	QuotaRefreshSeconds int
 	// VibeBilling marks forwarded requests with the metadata field Mistral's
 	// billing pipeline reads to book a completion against the Vibe monthly
-	// allowance instead of the API one. It is off by default because the
-	// documented rule is the opposite: usage from non-Mistral tools counts
-	// toward API usage. See applyVibeAttribution.
+	// allowance instead of the API one. On by default: this plugin is meant for
+	// Vibe-plan accounts whose Vibe allowance is the large one. Set it false to
+	// follow the documented rule (third-party tools bill API usage). See
+	// applyVibeAttribution.
 	VibeBilling bool
 	Credentials []credential
 	Models      []modelAlias
@@ -153,6 +153,10 @@ func defaultSettings() settings {
 		StreamIdleSeconds:   defaultStreamIdleSeconds,
 		QuotaMonitoring:     true,
 		QuotaRefreshSeconds: 60,
+		// On by default: the operator ships this plugin for Vibe-plan accounts,
+		// where the Vibe allowance is the large one. Set false to bill the API
+		// allowance instead.
+		VibeBilling: true,
 		Models: []modelAlias{
 			{Client: "deepseek-v4.1-flash", Upstream: "deepseek-v4-1-flash-1017"},
 			{Client: "glm-5.3", Upstream: "zai-glm-5-3"},

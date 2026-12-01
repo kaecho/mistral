@@ -163,6 +163,17 @@ func handleMethod(method string, request []byte) []byte {
 		return execute(request, true)
 	case "executor.count_tokens":
 		return mustOK(map[string]any{"Payload": []byte(`{"input_tokens":0,"output_tokens":0}`)})
+	case "quota.identifier":
+		return mustOK(map[string]any{"identifier": pluginConfigKey})
+	case "quota.describe":
+		return quotaDescribeJSON()
+	case "quota.fetch":
+		return quotaFetchJSON(request)
+	case "quota.reset":
+		return mustOK(map[string]any{
+			"success": false,
+			"message": "the Mistral allowance resets on the billing cycle; nothing to reset",
+		})
 	case "executor.http_request":
 		return mustOK(map[string]any{"StatusCode": http.StatusNotFound, "Body": []byte(`{"error":"not found"}`)})
 	case "management.register":
@@ -186,7 +197,7 @@ func handleMethod(method string, request []byte) []byte {
 
 func registrationJSON() []byte {
 	return mustOK(map[string]any{
-		"schema_version": 10,
+		"schema_version": 11,
 		"metadata": map[string]any{
 			"Name":             "mistral",
 			"Version":          pluginVersion,
@@ -205,6 +216,7 @@ func registrationJSON() []byte {
 				{"Name": "cooldown-seconds", "Type": "number", "Description": "Base cooldown after a credential failure."},
 				{"Name": "quota-monitoring", "Type": "bool", "Description": "Read the included monthly allowance per credential and route around keys whose allowance is spent."},
 				{"Name": "quota-refresh-seconds", "Type": "number", "Description": "How often the background quota check runs. 10 to 3600 seconds."},
+				{"Name": "vibe-billing", "Type": "bool", "Description": "Book forwarded requests against the Vibe Code allowance (default). Set false to bill the API allowance, which is what Mistral documents for third-party tools."},
 			},
 		},
 		"capabilities": map[string]any{
@@ -215,6 +227,7 @@ func registrationJSON() []byte {
 			"executor_input_formats":  []string{"chat-completions", "responses", "anthropic", "gemini"},
 			"executor_output_formats": []string{"chat-completions"},
 			"management_api":          true,
+			"quota_provider":          true,
 		},
 	})
 }
@@ -435,8 +448,14 @@ attempts:
 func streamUpstream(callbackID, streamID, upstreamURL string, headers map[string][]string, payload []byte, started time.Time, entry requestLog, direct bool) (int, error) {
 	idle := loadSettings().StreamIdleSeconds
 	if direct {
-		resp, errOpen := directStreamOpen(upstreamURL, headers, payload)
+		resp, errOpen := directStreamOpen(callbackID, upstreamURL, headers, payload)
 		if errOpen != nil {
+			if errors.Is(errOpen, errDownstreamGone) {
+				// The client or the host abandoned the turn while we were
+				// waiting for headers. Report it as a downstream close so the
+				// log stays honest and nothing retries into a dead stream.
+				return statusClientGone, errOpen
+			}
 			return 0, errOpen
 		}
 		if !upstreamStatusOK(resp.StatusCode) {
@@ -750,15 +769,19 @@ func handleManagement(request []byte) []byte {
 }
 
 func persistSettings(next settings) error {
-	raw, err := os.ReadFile(configPath)
+	path := configFilePath()
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return fmt.Errorf("read CPA config %s: %w (set %s if the host keeps it elsewhere)", path, err, configPathEnv)
 	}
 	updated, err := replacePluginBlock(string(raw), renderPluginBlock(next))
 	if err != nil {
-		return err
+		return fmt.Errorf("%w in %s", err, path)
 	}
-	return os.WriteFile(configPath, []byte(updated), 0o644)
+	if err := os.WriteFile(path, []byte(updated), 0o644); err != nil {
+		return fmt.Errorf("write CPA config %s: %w", path, err)
+	}
+	return nil
 }
 
 type lifecycleRequest struct {

@@ -73,8 +73,8 @@ func TestVibeBillingReplacesNonObjectMetadata(t *testing.T) {
 }
 
 func TestVibeBillingSettingRoundTrip(t *testing.T) {
-	if parseSettings(nil).VibeBilling {
-		t.Fatal("vibe-billing must default off")
+	if !parseSettings(nil).VibeBilling {
+		t.Fatal("vibe-billing must default on")
 	}
 	on := parseSettings([]byte("vibe-billing: true\n"))
 	if !on.VibeBilling {
@@ -86,6 +86,9 @@ func TestVibeBillingSettingRoundTrip(t *testing.T) {
 	}
 	if !stringsContains(renderPluginBlock(on), "vibe-billing: true") {
 		t.Fatalf("render lost the setting:\n%s", renderPluginBlock(on))
+	}
+	if !stringsContains(renderPluginBlock(off), "vibe-billing: false") {
+		t.Fatalf("render lost the setting:\n%s", renderPluginBlock(off))
 	}
 }
 

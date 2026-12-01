@@ -27,7 +27,6 @@ import (
 // CPA config, so a manual disable stays manual and the quota state is purely
 // derived.
 const (
-	defaultQuotaCachePath = "/CLIProxyAPI/plugin-data/mistral/quota.json"
 	// defaultConsoleURL serves the whoami endpoint that names the key scope.
 	// Billing itself lives on the API base, not here.
 	defaultConsoleURL = "https://console.mistral.ai"
@@ -87,7 +86,9 @@ var (
 	quotaMu          sync.Mutex
 	quotaSnapshots   = map[string]quotaSnapshot{}
 	quotaCacheLoaded bool
-	quotaCachePath   = defaultQuotaCachePath
+	// quotaCachePath overrides where the cache lives; empty derives it from
+	// the CPA config location (see pluginDataDir).
+	quotaCachePath   string
 	quotaMonitorOnce sync.Once
 	quotaWake        = make(chan struct{}, 1)
 	// quotaSuspects holds credentials that just answered 402. They stay out of
@@ -546,7 +547,7 @@ func loadQuotaCacheLocked() {
 		return
 	}
 	quotaCacheLoaded = true
-	raw, err := os.ReadFile(quotaCachePath)
+	raw, err := os.ReadFile(quotaCacheFilePath())
 	if err != nil {
 		return
 	}
@@ -560,21 +561,22 @@ func loadQuotaCacheLocked() {
 }
 
 func saveQuotaCacheLocked() {
-	if quotaCachePath == "" {
+	path := quotaCacheFilePath()
+	if path == "" {
 		return
 	}
 	raw, err := json.Marshal(map[string]any{"snapshots": quotaSnapshots, "saved_at": time.Now().UTC()})
 	if err != nil {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(quotaCachePath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
-	temporary := quotaCachePath + ".tmp"
+	temporary := path + ".tmp"
 	if err := os.WriteFile(temporary, raw, 0o600); err != nil {
 		return
 	}
-	_ = os.Rename(temporary, quotaCachePath)
+	_ = os.Rename(temporary, path)
 }
 
 // refreshQuotaCredential reads billing for one credential and stores the

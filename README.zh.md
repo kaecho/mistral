@@ -82,7 +82,7 @@ plugins:
       cooldown-seconds: 60
       quota-monitoring: true
       quota-refresh-seconds: 60
-      vibe-billing: false
+      vibe-billing: true
       credentials:
         - id: "primary"
           label: "主凭据"
@@ -194,19 +194,32 @@ GET {console-url}/api/vibe/whoami
 
 网关实际是按请求里的 `metadata` 分账的：请求带上 `metadata.call_type`（官方 Vibe 客户端每次调用都带这个字段）就记到 `vibe_budget`，不带就记到 `api_budget`。2026-12-01 在 EDU 账号的 s1 上逐项实测：`metadata` 里放 `{"x":"y"}` 或 `{"user_plan":"EDU"}` 都只动 API 额度，放 `{"call_type":"main_call"}`、`{"call_type":"secondary_call"}` 甚至 `{"call_type":"bogus"}` 都只动 Vibe 额度；只改 `User-Agent`（`mistral-client-python/Mistral-Vibe/3.2.0`）或模型（`mistral-vibe-cli-latest`）不起作用，原生 `/v1` 和兼容 `/openai/v1` 两条路都一样。所以配置里把 `vibe-billing` 设为 `true` 后，插件会给每个请求补上 `metadata.call_type: main_call`（客户端自己带的值优先保留），流量改记 Vibe 额度，自动停用也随之改看 `vibe_budget`。
 
-这个开关默认关闭：文档写的是第三方工具计入 API 额度，主动补 `call_type` 是在绕开计费规则，Mistral 随时可能修掉或按滥用处理。开启前自己权衡账号风险。
+这个开关默认开启：插件面向的是 Vibe 套餐账号，Vibe 那份额度才是大头的。但文档写的是第三方工具计入 API 额度，主动补 `call_type` 是在绕开计费规则，Mistral 随时可能修掉或按滥用处理。想按文档走就把 `vibe-billing` 设成 `false`，账号风险自己权衡。
 
 两份额度按凭据缓存在本地：「凭据」页显示已用 / 总额、进度条、套餐名、key 类型和重置时间，「概览」页显示紧凑的摘要；插件实际会使用的 API 额度会标出来。页面每 30 秒用缓存重绘一次，后台按 `quota-refresh-seconds` 读取账单，「刷新额度」按钮会立即读一次。
 
-当插件当前计费的那份额度（默认 `api_budget`，开了 `vibe-billing` 就是 `vibe_budget`）达到 100%、且没有开启按量计费时，整把凭据会被移出调度。停用是整把 key，不按模型分。插件不会把自动停用写回 CPA 配置，手动停用仍然是手动停用，自动停用只是根据最近一次账单读数推导出来的。过了 `reset_at` 之后凭据自动重新可用，下一次后台检查确认新的额度。没有读到 `api_budget` 时视为未知，插件不会停用；账单读取失败、或 key 没有权限查看账单时也一样。
+当插件当前计费的那份额度（默认 `vibe_budget`，`vibe-billing: false` 时是 `api_budget`）达到 100%、且没有开启按量计费时，整把凭据会被移出调度。停用是整把 key，不按模型分。插件不会把自动停用写回 CPA 配置，手动停用仍然是手动停用，自动停用只是根据最近一次账单读数推导出来的。过了 `reset_at` 之后凭据自动重新可用，下一次后台检查确认新的额度。没有读到 `api_budget` 时视为未知，插件不会停用；账单读取失败、或 key 没有权限查看账单时也一样。
 
 最近一次读数和额度状态缓存在：
 
 ```text
-/CLIProxyAPI/plugin-data/mistral/quota.json
+<config dir>/plugin-data/mistral/quota.json
 ```
 
 CPA 重启后先按上一次的数字显示。后台检查不依赖管理页会话，所以是直连；控制台刷新走宿主 HTTP 桥，和普通请求一样遵循 `ignore-proxy`。如果部署环境只能在 CPA 的代理下访问 Mistral，后台自动检查会失败，但客户端请求和控制台触发的刷新仍会更新额度并完成自动停用/恢复。
+
+插件还注册了 CPA 的 `quota_provider` 能力，Mistral 的凭据会出现在管理中心的 **额度管理** 页面：套餐名、两份额度（已用金额、剩余比例、重置时间），以及插件当前计费的那一份的标记。页面显示的是调度会优先选中的那把凭据；有多把 key 时每组名字前面带 key 标签，单把 key 的细节仍然看 Mistral 控制台。
+
+## 配置与数据位置
+
+控制台保存配置时插件会改写 CPA 的配置文件。找文件的方式和宿主一致：
+
+1. 设了 `CLIPROXY_CONFIG_PATH` 就用它；
+2. 宿主启动参数里的 `-config` / `--config`（`-config=/path` 也认）；
+3. `/CLIProxyAPI/config.yaml`，官方镜像的布局；
+4. 工作目录下的 `config.yaml`，也就是宿主自己的默认值。
+
+请求日志和额度缓存放在配置文件旁边的 `plugin-data/mistral/` 下。systemd 或包安装会把自己的数据留在自己的应用目录（例如 `/var/lib/cliproxyapi/app/plugin-data/mistral/`），不需要再建 `/CLIProxyAPI` 软链。
 
 ## 请求日志与统计
 
@@ -224,9 +237,11 @@ CPA 重启后先按上一次的数字显示。后台检查不依赖管理页会�
 
 `stream-idle-seconds` 大于 0 时，插件会对上游流挂一个看门狗，检查最近一次真正收到模型输出的时间。超过阈值没有输出就取消上游请求，同时关闭下游流。
 
-这个截断管的是「帧与帧之间的沉默」，不管第一包：响应头要等模型开始回答才会下发，`max` 档位的一轮经常在首字之前安静好几分钟（上游 Vibe 客户端给这段等待的是 720 秒）。真正一个字节都没有的直连请求由单独的 600 秒首字预算兜底，并且会重试。
+这个截断管的是「帧与帧之间的沉默」，不管第一包：响应头要等模型开始回答才会下发，`max` 档位的一轮经常在首字之前安静好几分钟（上游 Vibe 客户端给这段等待的是 720 秒）。真正一个字节都没有的直连请求由单独的 300 秒首字预算兜底，超时直接 504，不再重试。
 
 被截断的流按超时上报：请求日志写 504 和 `upstream timed out after Ns without model output`，客户端收到同样原因的 SSE error 事件，紧跟一个 `[DONE]`。客户端会把超时当成可重试，所以卡住的流会自愈，而不是把整轮判死。这个值不要设得太小：Mistral 的 tool call 是生成完整后才下发，60 秒会把正在生成工具调用的正常请求掐掉。0 表示关闭，默认就是关闭。
+
+等首字的这 300 秒是可取消的：直连请求在等响应头期间，插件每两秒问一次宿主这个请求是否还有人要；客户端断开或放弃这一轮时，上游连接立即丢掉，日志记 499 `downstream stream closed before the response was delivered`，而不是抱着死连接等满预算。自己这边的首字超时记成 `upstream first byte timeout after 5m0s without response headers`，不再带 Go 的 `http2: timeout awaiting response headers` 文案——那句话看起来像 HTTP/2 故障，其实不是。
 
 ## 从源码构建
 

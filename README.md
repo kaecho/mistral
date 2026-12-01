@@ -82,7 +82,7 @@ plugins:
       cooldown-seconds: 60
       quota-monitoring: true
       quota-refresh-seconds: 60
-      vibe-billing: false
+      vibe-billing: true
       credentials:
         - id: "primary"
           label: "Primary"
@@ -115,7 +115,7 @@ plugins:
 | `cooldown-seconds` | Base cooldown after a failure, from 0 to 3600. 0 disables cooldown, but failover still moves through the list. |
 | `quota-monitoring` | When enabled (default), the plugin reads the plan allowance per credential and routes around a key whose allowance is spent. |
 | `quota-refresh-seconds` | Background allowance check interval, from 10 to 3600. Defaults to 60. |
-| `vibe-billing` | Off by default. When on, every request gets `metadata.call_type`, which makes the gateway book the call against the Vibe Code allowance instead of the API one, and auto-pause follows `vibe_budget`. Mistral documents third-party tools as API usage, so this works around that rule: experimental, and the account risk is the operator's. |
+| `vibe-billing` | On by default. Every request gets `metadata.call_type`, which makes the gateway book the call against the Vibe Code allowance instead of the API one, and auto-pause follows `vibe_budget`. Mistral documents third-party tools as API usage, so this works around that rule: experimental, and the account risk is the operator's. Set `false` to bill the API allowance. |
 | `credentials[].priority` | Higher numbers are tried first. |
 | `credentials[].disabled` | When true, the credential is not scheduled. |
 | `models[].id` | Model name exposed to clients. |
@@ -195,19 +195,32 @@ The two allowances are separate: `vibe_budget` funds the official Vibe surfaces 
 
 The gateway splits the bill on the request's `metadata`: a completion that carries `metadata.call_type` — the field the official Vibe client sends on every call — is booked against `vibe_budget`, and one without it against `api_budget`. Measured on 2026-12-01 against an EDU account's s1, one field at a time: `{"x":"y"}` and `{"user_plan":"EDU"}` moved the API allowance only; `{"call_type":"main_call"}`, `{"call_type":"secondary_call"}`, and even `{"call_type":"bogus"}` moved the Vibe allowance only. Changing only the `User-Agent` (`mistral-client-python/Mistral-Vibe/3.2.0`) or the model (`mistral-vibe-cli-latest`) did nothing, and the native `/v1` and compatible `/openai/v1` routes behaved the same. With `vibe-billing: true` the plugin therefore adds `metadata.call_type: main_call` to every request (a value the client already sent wins), traffic is booked against the Vibe allowance, and auto-pause follows `vibe_budget`.
 
-The switch is off by default: the documented rule is the opposite, adding `call_type` works around the billing split, and Mistral may fix it or treat it as abuse. The account risk is the operator's to take.
+The switch is on by default because this plugin targets Vibe-plan accounts, where the Vibe allowance is the large one. The documented rule is the opposite, though: adding `call_type` works around the billing split, and Mistral may fix it or treat it as abuse. Set `vibe-billing: false` to follow the documented behavior; the account risk is the operator's to take.
 
 Both allowances are stored per credential and shown under Credentials (used / included, a progress bar, the plan name, the key scope, and the reset time) and as a compact summary on Overview. The API allowance the plugin actually spends is marked. The page repaints from the cached figures every 30 seconds, the background check refreshes billing on `quota-refresh-seconds`, and the Refresh allowance buttons read billing immediately.
 
-A credential is taken out of rotation when the allowance the plugin bills (`api_budget` by default, `vibe_budget` with `vibe-billing`) reaches 100% and pay-as-you-go is off. This pauses the whole key, not one model category. Nothing is written to the CPA config: a manual disable stays manual, and the automatic pause is derived from the last billing read. Once `reset_at` passes, the credential is eligible again and the next background check confirms the new allowance. When no API allowance was read, the destination is unknown and the plugin never auto-disables; the same holds for a billing read failure or a key without permission to see billing.
+A credential is taken out of rotation when the allowance the plugin bills (`vibe_budget` by default, `api_budget` with `vibe-billing: false`) reaches 100% and pay-as-you-go is off. This pauses the whole key, not one model category. Nothing is written to the CPA config: a manual disable stays manual, and the automatic pause is derived from the last billing read. Once `reset_at` passes, the credential is eligible again and the next background check confirms the new allowance. When no API allowance was read, the destination is unknown and the plugin never auto-disables; the same holds for a billing read failure or a key without permission to see billing.
 
 The working state and the last read per credential are cached in:
 
 ```text
-/CLIProxyAPI/plugin-data/mistral/quota.json
+<config dir>/plugin-data/mistral/quota.json
 ```
 
 so a CPA restart starts from the previous figures. Background checks do not use the management session, so they connect directly; the console refresh uses the host bridge and follows `ignore-proxy` like every other plugin call. If the deployment cannot reach Mistral without CPA's proxy, the automatic part still runs whenever a client request or the console triggers a refresh.
+
+The plugin also registers CPA's `quota_provider` capability, so the Mistral credential shows up in the Management Center's **Quota Management** page: plan name, both allowances (used amount, remaining fraction, reset time) and a marker on the allowance this plugin currently bills. The page shows the credential the scheduler would pick; with several keys every group is prefixed with the key label, and the per-key view stays in the Mistral console.
+
+## Config and data location
+
+Saving from the console edits the CPA config file. The plugin finds it the same way the host does:
+
+1. `CLIPROXY_CONFIG_PATH`, when set;
+2. the `-config` / `--config` argument the host was started with (`-config=/path` works too);
+3. `/CLIProxyAPI/config.yaml`, the published image layout;
+4. `config.yaml` in the working directory, which is the host's own default.
+
+The request log and the quota cache live under `plugin-data/mistral/` next to that file. A systemd or package install therefore keeps its data in its own app directory (for example `/var/lib/cliproxyapi/app/plugin-data/mistral/`) and does not need a `/CLIProxyAPI` symlink.
 
 ## Request logs and statistics
 
@@ -240,6 +253,16 @@ timeout, so a stalled stream recovers instead of failing the turn. Do not set th
 value too low: 60s cuts turns whose tool call is being generated whole, because
 Mistral only sends the call at the end. 0 disables the cutoff, which is the
 default.
+
+The wait for the first byte is bounded by `300s` and it is cancellable. While a
+direct attempt waits for headers, the plugin asks the host every two seconds
+whether the request is still wanted; when the client disconnects or abandons the
+attempt, the upstream connection is dropped immediately and the request is logged
+as 499 `downstream stream closed before the response was delivered` instead of
+holding a dead connection for the full budget. A first-byte timeout of our own is
+logged as `upstream first byte timeout after 5m0s without response headers` — the
+budget, not the transport's `http2: timeout awaiting response headers` wording,
+which reads like an HTTP/2 fault and is not one.
 
 ## Build from source
 

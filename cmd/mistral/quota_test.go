@@ -514,7 +514,7 @@ func TestAdminQuotaActionReadsBilling(t *testing.T) {
 	}))
 	defer server.Close()
 	raw := "base-url: \"" + server.URL + "/v1\"\nconsole-url: \"" + server.URL + "\"\n" +
-		"quota-monitoring: true\nquota-refresh-seconds: 60\n" +
+		"quota-monitoring: true\nquota-refresh-seconds: 60\nvibe-billing: false\n" +
 		"credentials:\n    - id: \"s1\"\n      label: \"s1\"\n      api-key: \"mstrl_live\"\n      disabled: true\n      priority: 0\n" +
 		"models:\n    - id: \"m\"\n      upstream-id: \"m1\"\n      reasoning: \"\"\n"
 	storeSettings(parseSettings([]byte(raw)))
