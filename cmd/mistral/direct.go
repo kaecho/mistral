@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,7 +25,57 @@ import (
 // nothing for minutes. The upstream Vibe client waits 720s for the same thing.
 // A value far below that aborts healthy requests, and each abort costs the
 // whole generation.
-const directHeaderTimeout = 600 * time.Second
+//
+// This budget is deliberately independent of stream-idle-seconds: that cutoff
+// governs the silence *between* frames once a stream is open, while the first
+// token of a max-effort turn is a known long wait (5% of the observed traffic
+// needs more than a minute, and 120s was tried here and reverted for cutting
+// healthy requests).
+//
+// 300s is where the observed traffic separates: every first token that arrived
+// did so within 232s, and every attempt still silent at 464s never produced a
+// byte at all. Waiting longer than this only holds a request whose caller has
+// already given up — a five-minute budget was burning ten minutes per stalled
+// turn across the retry.
+const directHeaderTimeout = 300 * time.Second
+
+// errFirstByteTimeout marks an attempt that produced no response header within
+// directHeaderTimeout. It is distinct from a transport failure because the
+// whole first-token budget is already gone: retrying cannot fit inside any
+// caller's patience, and a failover would spend the same budget again.
+var errFirstByteTimeout = errors.New("upstream first byte timeout")
+
+// statusClientGone is the non-standard 499 the plugin records when the
+// downstream reader disappeared before the response could be delivered. It is
+// never sent on the wire; it keeps a client disconnect from being logged as an
+// upstream failure.
+const statusClientGone = 499
+
+// streamIdleTimeoutError is the failure of a stream that stayed silent past the
+// operator's cutoff. It says "timed out" for the same reason a real timeout
+// does: that is what classifies the failure as retryable one hop up. Naming the
+// cutoff lets the operator tell a too-tight setting from a dead upstream.
+func streamIdleTimeoutError(idle int) error {
+	return fmt.Errorf("upstream timed out after %ds without model output", idle)
+}
+
+// streamStopCause names the reason a direct stream ended early. The cutoff
+// closes the response body under the pending read, so that read reports the
+// transport's own wording for a local close ("http2: response body closed" on
+// an HTTP/2 upstream) — which blamed the wire for our own decision and reached
+// the client as a non-retryable transport failure. A close we caused is a
+// timeout and has to be reported as one.
+func streamStopCause(idle int, idleFired bool, readErr error) (cause error, idleCut bool) {
+	if idleFired {
+		return streamIdleTimeoutError(idle), true
+	}
+	return readErr, false
+}
+
+// downstreamGoneMessage replaces the host's stream-registry wording ("stream N
+// is not open") when a frame cannot be delivered. The reader is gone, which is
+// neither an upstream failure nor something the credential should pay for.
+const downstreamGoneMessage = "downstream stream closed before the response was delivered"
 
 var (
 	directTransportOnce sync.Once
@@ -81,6 +134,10 @@ func directStreamOpen(url string, headers map[string][]string, body []byte) (*ht
 	client := &http.Client{Transport: directStreamTransport()}
 	response, err := client.Do(request)
 	if err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return nil, fmt.Errorf("%w after %s: %v", errFirstByteTimeout, directHeaderTimeout, err)
+		}
 		return nil, fmt.Errorf("direct upstream request: %w", err)
 	}
 	return response, nil
@@ -93,9 +150,11 @@ func pumpDirectStream(streamID string, resp *http.Response, started time.Time, e
 		_ = resp.Body.Close()
 		_, _ = callHost("host.stream.close", map[string]any{"stream_id": streamID})
 	}()
+	var idleFired atomic.Bool
 	var idleTimer *time.Timer
 	if idle > 0 {
 		idleTimer = time.AfterFunc(time.Duration(idle)*time.Second, func() {
+			idleFired.Store(true)
 			_ = resp.Body.Close()
 		})
 		defer idleTimer.Stop()
@@ -146,8 +205,8 @@ func pumpDirectStream(streamID string, resp *http.Response, started time.Time, e
 					resetIdle()
 				}
 				if emitErr := emitFrame(streamID, frame); emitErr != nil {
-					entry.Status = http.StatusBadGateway
-					entry.Error = emitErr.Error()
+					entry.Status = statusClientGone
+					entry.Error = downstreamGoneMessage
 					entry.DurationMs = time.Since(started).Milliseconds()
 					appendRequestLog(entry)
 					// The client is gone or the host stream is broken; emitting
@@ -173,13 +232,21 @@ func pumpDirectStream(streamID string, resp *http.Response, started time.Time, e
 			appendRequestLog(entry)
 			return
 		}
+		cause, idleCut := streamStopCause(idle, idleFired.Load(), err)
+		if idleCut {
+			entry.Status = http.StatusGatewayTimeout
+			entry.Error = cause.Error()
+			appendRequestLog(entry)
+			failStream(streamID, cause)
+			return
+		}
 		entry.Status = http.StatusBadGateway
-		entry.Error = err.Error()
+		entry.Error = cause.Error()
 		appendRequestLog(entry)
 		// A connection that dropped mid-stream is the upstream's failure, not
 		// the credential's, so it does not cool the key; but the client still
 		// has to be told the stream is over instead of waiting forever.
-		failStream(streamID, err)
+		failStream(streamID, cause)
 		return
 	}
 }

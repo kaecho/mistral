@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,11 +44,21 @@ func budgetPointer(percentage, initial float64, reset time.Time, payg bool) *quo
 	}
 }
 
+// futureReset is a billing cycle reset that has not happened yet. Fixtures used
+// to hard-code 2026-12-01, which made every "exhausted" expectation fail once
+// that date passed: quotaExhausted treats a passed reset as a fresh cycle, so the
+// tests rotted on a calendar boundary instead of on a behaviour change.
+func futureReset() time.Time {
+	return time.Now().UTC().Add(45 * 24 * time.Hour).Truncate(time.Second)
+}
+
 const testWhoamiCHAT = `{"plan_type":"CHAT","plan_name":"EDU","api_base":"https://api.mistral.ai","vibe_base":"https://chat.mistral.ai"}`
 
 func TestParseQuotaSnapshotFromBillingPayload(t *testing.T) {
+	reset := futureReset()
+	resetText := reset.Format(time.RFC3339)
 	subscription := []byte(`{"plan_name":"EDU","payg_enabled":false,"vibe_payg_enabled":false,"enterprise":false}`)
-	budget := []byte(`{"vibe_budget":{"usage_percentage":100.0,"initial_budget":150.0,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false},"api_budget":{"usage_percentage":15.7401036,"initial_budget":15.0,"currency":"USD","reset_at":"2026-12-01T00:00:00Z","payg_enabled":false},"usage_percentage":15.7401036,"initial_budget":15.0,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"}`)
+	budget := []byte(fmt.Sprintf(`{"vibe_budget":{"usage_percentage":100.0,"initial_budget":150.0,"currency":"USD","reset_at":"%s","payg_enabled":false},"api_budget":{"usage_percentage":15.7401036,"initial_budget":15.0,"currency":"USD","reset_at":"%s","payg_enabled":false},"usage_percentage":15.7401036,"initial_budget":15.0,"currency":"USD","reset_at":"%s"}`, resetText, resetText, resetText))
 	snapshot := parseQuotaSnapshot(subscription, budget, []byte(testWhoamiCHAT), time.Now())
 	if snapshot.PlanName != "EDU" || snapshot.PlanType != "CHAT" {
 		t.Fatalf("plan = %q / %q", snapshot.PlanName, snapshot.PlanType)
@@ -64,8 +75,8 @@ func TestParseQuotaSnapshotFromBillingPayload(t *testing.T) {
 	if snapshot.autoDisabled() {
 		t.Fatalf("an API allowance at 15.7%% must not auto-disable")
 	}
-	if !snapshot.API.ResetAt.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("api reset = %v", snapshot.API.ResetAt)
+	if !snapshot.API.ResetAt.Equal(reset) {
+		t.Fatalf("api reset = %v, want %v", snapshot.API.ResetAt, reset)
 	}
 	if snapshot.exhaustedFor(false) {
 		t.Fatalf("api budget should not be exhausted")
@@ -90,8 +101,8 @@ func TestParseQuotaSnapshotFromBillingPayload(t *testing.T) {
 	if apiView == nil || apiView["exhausted"] != false {
 		t.Fatalf("api view = %#v", view["api"])
 	}
-	if view["reset_at"] != formatTime(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) {
-		t.Fatalf("applicable reset = %#v", view["reset_at"])
+	if view["reset_at"] != formatTime(reset) {
+		t.Fatalf("applicable reset = %#v, want %s", view["reset_at"], formatTime(reset))
 	}
 }
 
@@ -280,7 +291,8 @@ func TestRefreshQuotaWhoamiFailureLeavesScopeUnknown(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-		_, _ = w.Write([]byte(`{"vibe_budget":{"usage_percentage":100.0,"initial_budget":150.0,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"},"api_budget":{"usage_percentage":100.0,"initial_budget":15.0,"currency":"USD","reset_at":"2026-12-01T00:00:00Z"}}`))
+		resetText := futureReset().Format(time.RFC3339)
+		_, _ = w.Write([]byte(fmt.Sprintf(`{"vibe_budget":{"usage_percentage":100.0,"initial_budget":150.0,"currency":"USD","reset_at":"%s"},"api_budget":{"usage_percentage":100.0,"initial_budget":15.0,"currency":"USD","reset_at":"%s"}}`, resetText, resetText)))
 	}))
 	defer server.Close()
 	current := settings{BaseURL: server.URL + "/v1", ConsoleURL: server.URL, QuotaMonitoring: true}
@@ -329,10 +341,13 @@ func TestRefreshQuotaCredentialSurfacesBillingPermissionError(t *testing.T) {
 
 func TestQuotaCacheSurvivesRestart(t *testing.T) {
 	path := resetQuotaState(t)
-	reset := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	reset := futureReset()
 	setQuotaSnapshot("key", quotaSnapshot{
-		PlanName: "EDU", PlanType: "CHAT", Applicable: "vibe", Currency: "USD", FetchedAt: time.Now(),
-		API: budgetPointer(10, 15, reset, false), Vibe: budgetPointer(100, 150, reset, false),
+		// Plugin traffic bills against the API allowance, so a spent API budget is
+		// what keeps the key paused across a restart; the untouched Vibe
+		// allowance must not be what an "exhausted" fixture leans on.
+		PlanName: "EDU", PlanType: "CHAT", Applicable: "api", Currency: "USD", FetchedAt: time.Now(),
+		API: budgetPointer(100, 15, reset, false), Vibe: budgetPointer(10, 150, reset, false),
 	})
 	if _, err := json.Marshal(quotaSnapshots); err != nil {
 		t.Fatalf("snapshot is not serializable: %v", err)
@@ -342,7 +357,7 @@ func TestQuotaCacheSurvivesRestart(t *testing.T) {
 	quotaCacheLoaded = false
 	quotaMu.Unlock()
 	loaded, ok := quotaSnapshotFor("key")
-	if !ok || loaded.PlanName != "EDU" || loaded.Applicable != "vibe" || loaded.Vibe == nil {
+	if !ok || loaded.PlanName != "EDU" || loaded.Applicable != "api" || loaded.API == nil {
 		t.Fatalf("cache did not reload: %#v / %t (path %s)", loaded, ok, path)
 	}
 	if !quotaExhaustedFor(settings{QuotaMonitoring: true}, "key") {
@@ -370,14 +385,14 @@ func TestParseResetTime(t *testing.T) {
 
 func TestQuotaExhaustedEnvelope(t *testing.T) {
 	resetQuotaState(t)
-	reset := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	reset := futureReset()
 	current := settings{
 		QuotaMonitoring: true,
 		Credentials:     []credential{{ID: "key", APIKey: "k", Label: "key"}},
 	}
-	setQuotaSnapshot("key", quotaSnapshot{PlanName: "EDU", PlanType: "CHAT", Applicable: "vibe", FetchedAt: time.Now(), Vibe: budgetPointer(100, 150, reset, false)})
+	setQuotaSnapshot("key", quotaSnapshot{PlanName: "EDU", PlanType: "CHAT", Applicable: "api", FetchedAt: time.Now(), API: budgetPointer(100, 15, reset, false)})
 	raw := string(quotaExhaustedEnvelope(current))
-	if !strings.Contains(raw, "quota_exhausted") || !strings.Contains(raw, "EDU") || !strings.Contains(raw, "2026-12-01") {
+	if !strings.Contains(raw, "quota_exhausted") || !strings.Contains(raw, "EDU") || !strings.Contains(raw, reset.Local().Format("2006-01-02")) {
 		t.Fatalf("envelope = %s", raw)
 	}
 }

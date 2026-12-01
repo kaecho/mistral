@@ -2,7 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
+	"time"
 )
 
 func retryTestSettings() settings {
@@ -151,5 +155,50 @@ func TestTransientUpstreamStatus(t *testing.T) {
 		if transientUpstreamStatus(status) {
 			t.Fatalf("status %d must not be retried on the same credential", status)
 		}
+	}
+}
+
+// A first-byte timeout has already spent the whole first-token budget. Retrying
+// it doubles the wait on a caller that has stopped reading, and the retry's
+// frames land in a downstream stream that is already closed — the "stream N is
+// not open" entries in the request log. It is not a credential fault either, so
+// the key must not cool down for it.
+func TestExecuteDoesNotRetryFirstByteTimeout(t *testing.T) {
+	storeSettings(defaultSettings())
+	clearAllCredentialHealth()
+	t.Cleanup(func() {
+		storeSettings(defaultSettings())
+		clearAllCredentialHealth()
+	})
+	storeSettings(retryTestSettings())
+	original := streamRequest
+	t.Cleanup(func() { streamRequest = original })
+	calls := 0
+	streamRequest = func(callbackID, streamID, upstreamURL string, headers map[string][]string, payload []byte, started time.Time, entry requestLog, direct bool) (int, error) {
+		calls++
+		return 0, fmt.Errorf("%w after 5m0s", errFirstByteTimeout)
+	}
+	raw := execute(retryTestRequest(t), true)
+	var env envelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("execute returned non-JSON: %v", err)
+	}
+	if env.OK {
+		t.Fatalf("a first-byte timeout must fail the request: %s", raw)
+	}
+	if calls != 1 {
+		t.Fatalf("upstream attempts = %d, want a single attempt", calls)
+	}
+	if env.Error == nil {
+		t.Fatalf("missing error envelope: %s", raw)
+	}
+	if !strings.Contains(env.Error.Message, "first byte timeout") {
+		t.Fatalf("message = %q, want the first-byte timeout", env.Error.Message)
+	}
+	if env.Error.HTTPStatus != http.StatusGatewayTimeout {
+		t.Fatalf("http_status = %d, want %d", env.Error.HTTPStatus, http.StatusGatewayTimeout)
+	}
+	if credentialCooling("a") {
+		t.Fatal("an upstream stall must not cool the credential")
 	}
 }

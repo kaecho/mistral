@@ -108,7 +108,7 @@ plugins:
 | `endpoint` | `auto`（默认）、`openai` 或 `native`。`auto` 在官方地址上用 `https://api.mistral.ai/openai/v1/chat/completions`，自定义地址上保持原生 `/chat/completions`；`openai` 强制走兼容端点；`native` 强制回原生端点。兼容端点接受 `store=false`、`developer`、`reasoning_content`、`seed`、`user`、`metadata`、`max_completion_tokens` 等原生端点会 422 的字段，并直接返回 `reasoning_content`。 |
 | `console-url` | 控制台地址，用来读 `/api/vibe/whoami` 显示 key 类型和套餐名。默认 `https://console.mistral.ai`。留空则控制台不显示 key 类型；自动停用只看 `api_budget`，不受影响。 |
 | `log-retention` | 保留多少条请求日志，范围 10 到 5000。 |
-| `stream-idle-seconds` | 流式空闲截断。0 关闭，大于 0 时上游超过这个秒数没有新字节就取消本次请求。 |
+| `stream-idle-seconds` | 流式空闲截断。0 关闭，大于 0 时上游超过这个秒数没有模型输出就取消本次流，并按超时告知客户端。 |
 | `failover` | 打开后，上游失败会按优先级尝试下一把凭据。关闭时只用当前排在最前的一把。 |
 | `ignore-proxy` | 打开后插件直连 Mistral，不走 CPA 的全局代理。默认关闭。 |
 | `cooldown-seconds` | 失败后的基础冷却秒数，范围 0 到 3600。0 表示不冷却，但仍然会按顺序切换。 |
@@ -217,11 +217,15 @@ CPA 重启后先按上一次的数字显示。后台检查不依赖管理页会�
 
 ## 流式截断
 
-`stream-idle-seconds` 大于 0 时，插件会打开一个可取消的上游操作，并每秒检查最近一次收到字节的时间。超过阈值没有新字节就取消上游请求，同时关闭下游流。
+`stream-idle-seconds` 大于 0 时，插件会对上游流挂一个看门狗，检查最近一次真正收到模型输出的时间。超过阈值没有输出就取消上游请求，同时关闭下游流。
 
-`max` 档位的第一包经常超过 20 秒，这个值不要设得太小。0 表示关闭，默认就是关闭。
+这个截断管的是「帧与帧之间的沉默」，不管第一包：响应头要等模型开始回答才会下发，`max` 档位的一轮经常在首字之前安静好几分钟（上游 Vibe 客户端给这段等待的是 720 秒）。真正一个字节都没有的直连请求由单独的 600 秒首字预算兜底，并且会重试。
+
+被截断的流按超时上报：请求日志写 504 和 `upstream timed out after Ns without model output`，客户端收到同样原因的 SSE error 事件，紧跟一个 `[DONE]`。客户端会把超时当成可重试，所以卡住的流会自愈，而不是把整轮判死。这个值不要设得太小：Mistral 的 tool call 是生成完整后才下发，60 秒会把正在生成工具调用的正常请求掐掉。0 表示关闭，默认就是关闭。
 
 ## 从源码构建
+
+
 
 需要 Go 1.26 和 C 编译器。Linux amd64 可以用仓库里的 Dockerfile：
 

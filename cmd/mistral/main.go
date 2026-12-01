@@ -58,6 +58,7 @@ import "C"
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -74,6 +75,7 @@ var (
 	stateMu         sync.Mutex
 	state           = defaultSettings()
 	upstreamRequest = httpDo
+	streamRequest   = streamUpstream
 )
 
 func loadSettings() settings {
@@ -328,6 +330,9 @@ func execute(request []byte, stream bool) []byte {
 	var lastStatus int
 	var lastErr string
 	attempts := 0
+	// Labeled so a first-byte timeout can leave the credential loop entirely:
+	// it must not retry, and it must not cool the key for an upstream stall.
+attempts:
 	for index, cred := range candidates {
 		entry.Credential = cred.Label
 		headers := map[string][]string{
@@ -348,12 +353,23 @@ func execute(request []byte, stream bool) []byte {
 			attempts++
 			entry.Attempts = attempts
 			if stream {
-				status, err := streamUpstream(req.HostCallbackID, req.StreamID, upstreamURL, headers, payload, started, entry, current.IgnoreProxy)
+				status, err := streamRequest(req.HostCallbackID, req.StreamID, upstreamURL, headers, payload, started, entry, current.IgnoreProxy)
 				if err == nil {
 					recordCredentialSuccess(cred.ID)
 					return mustOK(map[string]any{"headers": map[string][]string{"content-type": {"text/event-stream"}}})
 				}
 				lastStatus, lastErr = status, err.Error()
+				if errors.Is(err, errFirstByteTimeout) {
+					// The attempt spent the whole first-token budget and produced
+					// nothing. A second one would spend another budget on a caller
+					// that stopped waiting, and its frames would land in a
+					// downstream stream that is already closed (the "stream N is
+					// not open" entries in the request log). Report a gateway
+					// timeout instead, and leave the credential out of it: a slow
+					// upstream is not a bad key.
+					lastStatus = http.StatusGatewayTimeout
+					break attempts
+				}
 			} else {
 				status, body, err := upstreamRequest(req.HostCallbackID, current.IgnoreProxy, http.MethodPost, upstreamURL, headers, payload)
 				if err == nil && upstreamStatusOK(status) {

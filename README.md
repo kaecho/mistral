@@ -108,7 +108,7 @@ plugins:
 | `endpoint` | `auto` (default), `openai`, or `native`. `auto` uses `https://api.mistral.ai/openai/v1/chat/completions` on the official host and keeps the native `/chat/completions` path on a custom host; `openai` forces the compatibility facade; `native` forces the old route. The facade accepts `store=false`, `developer`, `reasoning_content`, `seed`, `user`, `metadata`, `max_completion_tokens` and similar fields the native route rejects with 422, and returns thinking as `reasoning_content` directly. |
 | `console-url` | Console origin used to show the key scope and plan from `/api/vibe/whoami`. Defaults to `https://console.mistral.ai`. Empty hides the scope; auto-pause only uses `api_budget` and is unaffected. |
 | `log-retention` | Number of request log entries to keep, from 10 to 5000. |
-| `stream-idle-seconds` | Stream idle cutoff. 0 disables it. Above 0, an upstream request is cancelled after this many seconds without new bytes. |
+| `stream-idle-seconds` | Stream idle cutoff. 0 disables it. Above 0, an upstream stream is cancelled after this many seconds without model output, and the client is told it timed out. |
 | `failover` | When enabled, a failed upstream attempt moves to the next credential by priority. When disabled, only the first credential in the current order is used. |
 | `ignore-proxy` | When enabled, the plugin connects to Mistral directly and bypasses CPA's global proxy. Off by default. |
 | `cooldown-seconds` | Base cooldown after a failure, from 0 to 3600. 0 disables cooldown, but failover still moves through the list. |
@@ -217,11 +217,27 @@ The Logs tab shows the latest 50, 100, or 200 entries, filters by status, and li
 
 ## Stream cutoff
 
-When `stream-idle-seconds` is above 0, the plugin opens a cancellable upstream operation and checks the time of the last received byte every second. If the threshold passes with no new bytes, it cancels the upstream request and closes the downstream stream.
+When `stream-idle-seconds` is above 0, the plugin arms a watchdog on the upstream
+stream and checks the time of the last real model output. If the threshold passes
+with no output, it cancels the upstream request and closes the downstream stream.
 
-The first packet for the `max` setting often takes more than 20 seconds. Do not set this value too low. 0 disables the cutoff, which is the default.
+The cutoff covers silence between frames, not the wait for the first byte: headers
+only arrive when the model starts answering, and a `max`-effort turn legitimately
+stays quiet for minutes before its first token (the upstream Vibe client allows
+720s for the same wait). A direct attempt that produces no byte at all is bounded
+by a separate 600s first-token budget instead, and it is retried.
+
+A stream the cutoff stops is reported as a timeout: the request log records 504
+with `upstream timed out after Ns without model output`, and the client receives
+the same reason in the SSE error event followed by `[DONE]`. Clients retry a
+timeout, so a stalled stream recovers instead of failing the turn. Do not set this
+value too low: 60s cuts turns whose tool call is being generated whole, because
+Mistral only sends the call at the end. 0 disables the cutoff, which is the
+default.
 
 ## Build from source
+
+
 
 You need Go 1.26 and a C compiler. Linux amd64 can use the repository's Dockerfile:
 
