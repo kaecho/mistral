@@ -156,7 +156,7 @@ func directStreamOpen(callbackID, url string, headers map[string][]string, body 
 	var lost atomic.Bool
 	stop := make(chan struct{})
 	defer close(stop)
-	if callbackID != "" {
+	if callbackID != "" && hostSupportsContextDone() {
 		go watchDownstream(callbackID, stop, cancel, &lost)
 	}
 	// Keep the connection open for streaming; only the wait for response

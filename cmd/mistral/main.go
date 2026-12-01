@@ -144,6 +144,7 @@ func handleMethod(method string, request []byte) []byte {
 	case "plugin.register", "plugin.reconfigure":
 		var life lifecycleRequest
 		_ = json.Unmarshal(request, &life)
+		setHostSchemaVersion(life.SchemaVersion)
 		storeSettings(parseSettings(life.ConfigYAML))
 		startQuotaMonitor()
 		return registrationJSON()
@@ -197,7 +198,7 @@ func handleMethod(method string, request []byte) []byte {
 
 func registrationJSON() []byte {
 	return mustOK(map[string]any{
-		"schema_version": 11,
+		"schema_version": declaredSchemaVersion(),
 		"metadata": map[string]any{
 			"Name":             "mistral",
 			"Version":          pluginVersion,
@@ -786,6 +787,47 @@ func persistSettings(next settings) error {
 
 type lifecycleRequest struct {
 	ConfigYAML []byte `json:"config_yaml"`
+	// SchemaVersion is the RPC contract the host speaks. Answering with a
+	// higher one makes every older host reject the plugin outright, so the
+	// reply is clamped to it.
+	SchemaVersion uint32 `json:"schema_version"`
+}
+
+const (
+	// pluginSchemaVersion is the newest contract this plugin understands.
+	// Version 11 adds host.context.done, which the first-byte watcher uses.
+	pluginSchemaVersion = 11
+	// legacySchemaVersion is what the plugin declared before it knew the
+	// host's version, and the safe answer for a host too old to send one.
+	legacySchemaVersion = 10
+)
+
+var hostSchema atomic.Uint32
+
+func setHostSchemaVersion(version uint32) { hostSchema.Store(version) }
+
+// declaredSchemaVersion is the version echoed back at registration: the
+// lowest of what this host speaks, what this plugin understands, and the
+// legacy baseline for a host that speaks an unknown/older contract.
+func declaredSchemaVersion() uint32 {
+	host := hostSchema.Load()
+	switch {
+	case host == 0:
+		// The host did not say; assume the contract the plugin shipped with
+		// before it needed v11 rather than risk a version it cannot parse.
+		return legacySchemaVersion
+	case host > pluginSchemaVersion:
+		return pluginSchemaVersion
+	default:
+		return host
+	}
+}
+
+// hostSupportsContextDone reports whether the host can answer
+// host.context.done. Older hosts do not, and polling them would only add
+// failing host calls to every stream.
+func hostSupportsContextDone() bool {
+	return hostSchema.Load() >= pluginSchemaVersion
 }
 
 type envelope struct {
