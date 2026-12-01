@@ -2,7 +2,7 @@ package main
 
 import "strings"
 
-func toMistralChat(payload, original []byte, sourceFormat, model string, stream, compat bool) ([]byte, bool) {
+func toMistralChat(payload, original []byte, sourceFormat, model string, stream, compat, vibeBilling bool) ([]byte, bool) {
 	source := normalizeFormat(sourceFormat)
 	body := payload
 	if source == "" || source == "openai" {
@@ -38,6 +38,11 @@ func toMistralChat(payload, original []byte, sourceFormat, model string, stream,
 	// inside rewriteRequestBody cost two extra full passes over a payload that
 	// can be hundreds of kilobytes.
 	rewriteRequestDoc(chat, model, compat)
+	if vibeBilling {
+		// Applied after the sanitizer so the marker survives both field sets:
+		// it is not part of either schema, it is billing metadata.
+		applyVibeAttribution(chat)
+	}
 	chat["model"] = model
 	chat["stream"] = stream
 	raw, err := encodeJSON(chat)

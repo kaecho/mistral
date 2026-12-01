@@ -307,7 +307,7 @@ func execute(request []byte, stream bool) []byte {
 		candidates = candidates[:maxFailoverAttempts]
 	}
 	chatURL, compat := current.chatEndpoint()
-	payload, ok := toMistralChat(req.Payload, req.OriginalRequest, req.SourceFormat, upstream, stream, compat)
+	payload, ok := toMistralChat(req.Payload, req.OriginalRequest, req.SourceFormat, upstream, stream, compat, current.VibeBilling)
 	if !ok {
 		return errorEnvelope("bad_request", "unsupported request body", http.StatusBadRequest)
 	}
@@ -320,6 +320,7 @@ func execute(request []byte, stream bool) []byte {
 		Model:               req.Model,
 		Upstream:            upstream,
 		Stream:              stream,
+		Billing:             billingLabel(current.VibeBilling),
 		CacheKeySource:      cache.KeySource,
 		CacheKey:            shortHash(cache.Key),
 		CacheAffinity:       shortHash(cache.Affinity),

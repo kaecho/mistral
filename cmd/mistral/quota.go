@@ -134,17 +134,28 @@ type subscriptionJSON struct {
 }
 
 // resolveApplicable picks the allowance this plugin's traffic is billed
-// against. Every request this plugin forwards is third-party API usage, and
-// Mistral counts that against the API monthly allowance: a Vibe-scope key still
-// spends API budget when it is called by a non-Mistral tool. The Vibe allowance
-// only funds the official Vibe surfaces (web, CLI, editor extensions), so it
-// must never pause a key for plugin traffic.
+// against. By default every request is third-party API usage and Mistral counts
+// that against the API monthly allowance: a Vibe-scope key still spends API
+// budget when it is called by a non-Mistral tool, and the Vibe allowance only
+// funds the official Vibe surfaces (web, CLI, editor extensions).
 //
-// Without an API allowance the destination is unknown: leave Applicable empty
-// rather than falling back to Vibe, because disabling on the Vibe number is
-// exactly the mistake this separation avoids.
-func (snapshot *quotaSnapshot) resolveApplicable() {
+// VibeBilling changes that: the plugin stamps the Vibe call marker on each
+// request (applyVibeAttribution), the gateway books the completion against the
+// Vibe allowance, and the Vibe number becomes the one that can pause the key.
+//
+// Without the selected allowance the destination is unknown: leave Applicable
+// empty rather than falling back to the other bucket, because disabling on the
+// wrong number is exactly the mistake this separation avoids.
+func (snapshot *quotaSnapshot) resolveApplicable(vibeBilling bool) {
 	if snapshot == nil {
+		return
+	}
+	if vibeBilling {
+		if snapshot.Vibe != nil {
+			snapshot.Applicable = "vibe"
+			return
+		}
+		snapshot.Applicable = ""
 		return
 	}
 	if snapshot.API != nil {
@@ -164,9 +175,8 @@ func (snapshot quotaSnapshot) applicableBudget() *quotaBudget {
 	return nil
 }
 
-// autoDisabled reports whether the API allowance is spent. The credential is
-// then taken out of rotation as a whole: a key cannot move plugin traffic to
-// its Vibe allowance.
+// autoDisabled reports whether the allowance this plugin's traffic is booked
+// against is spent. The credential is then taken out of rotation as a whole.
 func (snapshot quotaSnapshot) autoDisabled() bool {
 	return snapshot.applicableBudget().quotaExhausted()
 }
@@ -268,7 +278,9 @@ func parseQuotaSnapshot(subscriptionBody, budgetBody, whoamiBody []byte, fetched
 	if envelope.VibeBudget != nil {
 		snapshot.Vibe = makeBudget(envelope.VibeBudget, envelope.Currency, vibePayg)
 	}
-	snapshot.resolveApplicable()
+	// Default view: the caller re-resolves with the configured billing mode
+	// once it has settings in hand.
+	snapshot.resolveApplicable(false)
 	return snapshot
 }
 
@@ -387,7 +399,7 @@ func fetchQuotaSnapshot(current settings, cred credential, callbackID string, pr
 	} else {
 		snapshot.WhoamiFetchedAt = previous.WhoamiFetchedAt
 	}
-	snapshot.resolveApplicable()
+	snapshot.resolveApplicable(current.VibeBilling)
 	// The allowance read is what selection needs; the plan read is cosmetic.
 	// A failed subscription call must not mask a good budget response, and a
 	// status other than 2xx must never leave stale-looking numbers behind.

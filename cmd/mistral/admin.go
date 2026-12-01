@@ -53,6 +53,7 @@ func publicState() map[string]any {
 		"cooldown_seconds":      current.CooldownSeconds,
 		"quota_monitoring":      current.QuotaMonitoring,
 		"quota_refresh_seconds": current.QuotaRefreshSeconds,
+		"vibe_billing":          current.VibeBilling,
 		"credentials":           creds, "models": models, "active": activeCredential.ID, "active_label": activeCredential.Label,
 		"configured": current.configured(),
 		"stats":      summarizeLogs(logs), "recent": recent, "version": pluginVersion,
@@ -85,6 +86,7 @@ type adminRequest struct {
 	CooldownSeconds   *int         `json:"cooldown_seconds"`
 	QuotaMonitoring   *bool        `json:"quota_monitoring"`
 	QuotaRefresh      *int         `json:"quota_refresh_seconds"`
+	VibeBilling       *bool        `json:"vibe_billing"`
 	Limit             int          `json:"limit"`
 	CredentialID      string       `json:"credential_id"`
 	Items             []modelInput `json:"items"`
@@ -199,6 +201,9 @@ func handleAdmin(body []byte, callbackID string) (int, []byte) {
 		}
 		if req.QuotaRefresh != nil {
 			next.QuotaRefreshSeconds = *req.QuotaRefresh
+		}
+		if req.VibeBilling != nil {
+			next.VibeBilling = *req.VibeBilling
 		}
 		if err := validateRuntimeSettings(next); err != nil {
 			return 400, jsonError(err.Error())

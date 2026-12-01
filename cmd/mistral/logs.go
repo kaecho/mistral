@@ -22,6 +22,7 @@ type requestLog struct {
 	TTFBMs              int64   `json:"ttfb_ms"`
 	DurationMs          int64   `json:"duration_ms"`
 	Stream              bool    `json:"stream"`
+	Billing             string  `json:"billing,omitempty"`
 	Attempts            int     `json:"attempts,omitempty"`
 	PromptTokens        int64   `json:"prompt_tokens,omitempty"`
 	CompletionTokens    int64   `json:"completion_tokens,omitempty"`

@@ -82,6 +82,7 @@ plugins:
       cooldown-seconds: 60
       quota-monitoring: true
       quota-refresh-seconds: 60
+      vibe-billing: false
       credentials:
         - id: "primary"
           label: "主凭据"
@@ -189,11 +190,15 @@ GET {console-url}/api/vibe/whoami
 - `api_budget`：普通 API 和 Studio 的用量。
 - `vibe_budget`：Vibe Code 的用量。
 
-这两份额度是分开的：`vibe_budget` 只给 Vibe 官方产品（网页、CLI、编辑器插件）用，`api_budget` 给 API 用。Mistral 的订阅文档明确写了，通过非 Mistral 产品（第三方工具、harness）产生的用量计入 **API 月度额度**。本插件就是第三方工具，所以不管 key 的 scope 是 `CHAT`、`MISTRAL_CODE` 还是 `API`，插件转发出去的请求都只消耗 `api_budget`。`/api/vibe/whoami` 仍然读取，用来在控制台显示 key 类型和套餐名，但不参与自动停用判断。
+这两份额度是分开的：`vibe_budget` 只给 Vibe 官方产品（网页、CLI、编辑器插件）用，`api_budget` 给 API 用。Mistral 的订阅文档明确写了，通过非 Mistral 产品（第三方工具、harness）产生的用量计入 **API 月度额度**。本插件就是第三方工具，所以默认情况下不管 key 的 scope 是 `CHAT`、`MISTRAL_CODE` 还是 `API`，插件转发出去的请求都只消耗 `api_budget`。`/api/vibe/whoami` 仍然读取，用来在控制台显示 key 类型和套餐名，但不参与自动停用判断。
+
+网关实际是按请求里的 `metadata` 分账的：请求带上 `metadata.call_type`（官方 Vibe 客户端每次调用都带这个字段）就记到 `vibe_budget`，不带就记到 `api_budget`。2026-12-01 在 EDU 账号的 s1 上逐项实测：`metadata` 里放 `{"x":"y"}` 或 `{"user_plan":"EDU"}` 都只动 API 额度，放 `{"call_type":"main_call"}`、`{"call_type":"secondary_call"}` 甚至 `{"call_type":"bogus"}` 都只动 Vibe 额度；只改 `User-Agent`（`mistral-client-python/Mistral-Vibe/3.2.0`）或模型（`mistral-vibe-cli-latest`）不起作用，原生 `/v1` 和兼容 `/openai/v1` 两条路都一样。所以配置里把 `vibe-billing` 设为 `true` 后，插件会给每个请求补上 `metadata.call_type: main_call`（客户端自己带的值优先保留），流量改记 Vibe 额度，自动停用也随之改看 `vibe_budget`。
+
+这个开关默认关闭：文档写的是第三方工具计入 API 额度，主动补 `call_type` 是在绕开计费规则，Mistral 随时可能修掉或按滥用处理。开启前自己权衡账号风险。
 
 两份额度按凭据缓存在本地：「凭据」页显示已用 / 总额、进度条、套餐名、key 类型和重置时间，「概览」页显示紧凑的摘要；插件实际会使用的 API 额度会标出来。页面每 30 秒用缓存重绘一次，后台按 `quota-refresh-seconds` 读取账单，「刷新额度」按钮会立即读一次。
 
-当 `api_budget` 达到 100%、且没有开启按量计费时，整把凭据会被移出调度。停用是整把 key，不按模型分。插件不会把自动停用写回 CPA 配置，手动停用仍然是手动停用，自动停用只是根据最近一次账单读数推导出来的。过了 `reset_at` 之后凭据自动重新可用，下一次后台检查确认新的额度。没有读到 `api_budget` 时视为未知，插件不会停用；账单读取失败、或 key 没有权限查看账单时也一样。
+当插件当前计费的那份额度（默认 `api_budget`，开了 `vibe-billing` 就是 `vibe_budget`）达到 100%、且没有开启按量计费时，整把凭据会被移出调度。停用是整把 key，不按模型分。插件不会把自动停用写回 CPA 配置，手动停用仍然是手动停用，自动停用只是根据最近一次账单读数推导出来的。过了 `reset_at` 之后凭据自动重新可用，下一次后台检查确认新的额度。没有读到 `api_budget` 时视为未知，插件不会停用；账单读取失败、或 key 没有权限查看账单时也一样。
 
 最近一次读数和额度状态缓存在：
 

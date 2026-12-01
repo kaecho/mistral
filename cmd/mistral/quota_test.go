@@ -160,7 +160,7 @@ func TestQuotaScopeResolution(t *testing.T) {
 				API: item.api, Vibe: item.vibe,
 				FetchedAt: time.Now(),
 			}
-			snapshot.resolveApplicable()
+			snapshot.resolveApplicable(false)
 			if snapshot.Applicable != item.want {
 				t.Fatalf("applicable = %q, want %q", snapshot.Applicable, item.want)
 			}

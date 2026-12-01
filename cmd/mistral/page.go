@@ -372,6 +372,8 @@ const STRINGS = {
     ignoreProxyHint: '勾选后本插件直接连接 Mistral，不走 CPA 的全局代理。默认关闭。',
     ignoreProxyOn: '直连 · 绕过全局代理',
     ignoreProxyOff: '跟随 CPA 全局代理',
+    vibeBilling: '计入 Vibe 套餐额度',
+    vibeBillingHint: '给每个请求的 metadata 加 call_type，网关会把这次调用记到 Vibe 额度而不是 API 额度；额度监控也随之改看 Vibe。默认关闭：官方计费规则写的是第三方工具走 API 额度，开启属于绕过该规则，Mistral 若修复或判为滥用可能影响账号。',
     on: '开启',
     saveSettings: '保存配置',
     failoverOffHint: 'failover 关闭时只使用当前排在最前的一把凭据。',
@@ -597,6 +599,8 @@ const STRINGS = {
     ignoreProxyHint: 'Connect to Mistral directly instead of through the CPA global proxy. Off by default.',
     ignoreProxyOn: 'Direct · bypasses the global proxy',
     ignoreProxyOff: 'Follows the CPA global proxy',
+    vibeBilling: 'Bill to the Vibe allowance',
+    vibeBillingHint: 'Adds metadata.call_type to every request so the gateway books the call against the Vibe allowance instead of the API one; quota monitoring follows the same choice. Off by default: Mistral documents third-party tools as API usage, so this works around that rule and Mistral may fix it or treat it as abuse.',
     on: 'On',
     saveSettings: 'Save settings',
     failoverOffHint: 'When failover is off, only the first credential in the current order is used.',
@@ -1277,6 +1281,7 @@ function renderConfig() {
     + '<div class="field"><label for="cooldown">' + t('cooldown') + '<span class="hint">' + t('cooldownHint') + '</span></label><input id="cooldown" type="number" min="0" max="3600" value="' + data.cooldown_seconds + '"></div>'
     + '<div class="field"><label>' + t('failover') + '<span class="hint">' + t('failoverHint') + '</span></label><span class="switch"><input id="failover" type="checkbox"' + (data.failover ? ' checked' : '') + '> ' + t('on') + '</span></div>'
     + '<div class="field"><label>' + t('ignoreProxy') + '<span class="hint">' + t('ignoreProxyHint') + '</span></label><span class="switch"><input id="ignore-proxy" type="checkbox"' + (data.ignore_proxy ? ' checked' : '') + '> ' + t('on') + '</span></div>'
+    + '<div class="field"><label>' + t('vibeBilling') + '<span class="hint">' + t('vibeBillingHint') + '</span></label><span class="switch"><input id="vibe-billing" type="checkbox"' + (data.vibe_billing ? ' checked' : '') + '> ' + t('on') + '</span></div>'
     + '<div class="field"><label>' + t('monitoring') + '<span class="hint">' + t('monitoringHint') + '</span></label><span class="switch"><input id="quota-monitor" type="checkbox"' + (data.quota_monitoring ? ' checked' : '') + '> ' + t('on') + '</span></div>'
     + '<div class="field"><label for="quota-refresh">' + t('quotaRefreshInterval') + '<span class="hint">' + t('quotaRefreshHint') + '</span></label><input id="quota-refresh" type="number" min="10" max="3600" value="' + (data.quota_refresh_seconds || 60) + '"></div>'
     + '</div><div class="form"><button class="primary" id="save-settings">' + t('saveSettings') + '</button><span class="muted">' + t('failoverOffHint') + '</span></div></div>';
@@ -1285,6 +1290,7 @@ function renderConfig() {
     endpoint:val('#endpoint'),
     stream_idle_seconds:Number(val('#idle')), failover:document.querySelector('#failover').checked,
     ignore_proxy:document.querySelector('#ignore-proxy').checked,
+    vibe_billing:document.querySelector('#vibe-billing').checked,
     cooldown_seconds:Number(val('#cooldown')),
     quota_monitoring:document.querySelector('#quota-monitor').checked,
     quota_refresh_seconds:Number(val('#quota-refresh')),

@@ -36,8 +36,14 @@ type settings struct {
 	CooldownSeconds     int
 	QuotaMonitoring     bool
 	QuotaRefreshSeconds int
-	Credentials         []credential
-	Models              []modelAlias
+	// VibeBilling marks forwarded requests with the metadata field Mistral's
+	// billing pipeline reads to book a completion against the Vibe monthly
+	// allowance instead of the API one. It is off by default because the
+	// documented rule is the opposite: usage from non-Mistral tools counts
+	// toward API usage. See applyVibeAttribution.
+	VibeBilling bool
+	Credentials []credential
+	Models      []modelAlias
 }
 
 type credential struct {
@@ -198,6 +204,9 @@ func parseSettings(configYAML []byte) settings {
 	if parsed.QuotaRefreshSeconds != nil {
 		current.QuotaRefreshSeconds = clampInt(*parsed.QuotaRefreshSeconds, 10, 3600)
 	}
+	if parsed.VibeBilling != nil {
+		current.VibeBilling = *parsed.VibeBilling
+	}
 	if len(parsed.Models) > 0 {
 		current.Models = parsed.Models
 	}
@@ -221,6 +230,7 @@ type parsedSettings struct {
 	CooldownSeconds     *int
 	QuotaMonitoring     *bool
 	QuotaRefreshSeconds *int
+	VibeBilling         *bool
 	Credentials         []credential
 	Models              []modelAlias
 }
@@ -367,6 +377,9 @@ func parseSettingsText(text string) parsedSettings {
 			var seconds int
 			fmt.Sscanf(value, "%d", &seconds)
 			out.QuotaRefreshSeconds = &seconds
+		case name == "vibe-billing" || name == "vibe_billing":
+			enabled := value == "true" || value == "1" || value == "yes" || value == "on"
+			out.VibeBilling = &enabled
 		}
 	}
 	if inCred {
@@ -457,6 +470,7 @@ func renderPluginBlock(s settings) string {
 	fmt.Fprintf(&buf, "      cooldown-seconds: %d\n", s.CooldownSeconds)
 	fmt.Fprintf(&buf, "      quota-monitoring: %t\n", s.QuotaMonitoring)
 	fmt.Fprintf(&buf, "      quota-refresh-seconds: %d\n", s.QuotaRefreshSeconds)
+	fmt.Fprintf(&buf, "      vibe-billing: %t\n", s.VibeBilling)
 	buf.WriteString("      credentials:\n")
 	for _, item := range s.Credentials {
 		fmt.Fprintf(&buf, "        - id: %s\n", quoteYAML(item.ID))

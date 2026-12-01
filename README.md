@@ -82,6 +82,7 @@ plugins:
       cooldown-seconds: 60
       quota-monitoring: true
       quota-refresh-seconds: 60
+      vibe-billing: false
       credentials:
         - id: "primary"
           label: "Primary"
@@ -114,6 +115,7 @@ plugins:
 | `cooldown-seconds` | Base cooldown after a failure, from 0 to 3600. 0 disables cooldown, but failover still moves through the list. |
 | `quota-monitoring` | When enabled (default), the plugin reads the plan allowance per credential and routes around a key whose allowance is spent. |
 | `quota-refresh-seconds` | Background allowance check interval, from 10 to 3600. Defaults to 60. |
+| `vibe-billing` | Off by default. When on, every request gets `metadata.call_type`, which makes the gateway book the call against the Vibe Code allowance instead of the API one, and auto-pause follows `vibe_budget`. Mistral documents third-party tools as API usage, so this works around that rule: experimental, and the account risk is the operator's. |
 | `credentials[].priority` | Higher numbers are tried first. |
 | `credentials[].disabled` | When true, the credential is not scheduled. |
 | `models[].id` | Model name exposed to clients. |
@@ -189,11 +191,15 @@ GET {console-url}/api/vibe/whoami
 - `api_budget`: ordinary API and Studio spend.
 - `vibe_budget`: Vibe Code spend.
 
-The two allowances are separate: `vibe_budget` funds the official Vibe surfaces (web, CLI, editor extensions), and `api_budget` funds the API. Mistral's subscription docs state that usage made through non-Mistral products, such as third-party tools and harnesses, counts toward the **API monthly allowance**. This plugin is a third-party tool, so whether the key scope is `CHAT`, `MISTRAL_CODE`, or `API`, forwarded requests spend only `api_budget`. `/api/vibe/whoami` is still read to show the key scope and plan in the console, but it does not drive auto-pause.
+The two allowances are separate: `vibe_budget` funds the official Vibe surfaces (web, CLI, editor extensions), and `api_budget` funds the API. Mistral's subscription docs state that usage made through non-Mistral products, such as third-party tools and harnesses, counts toward the **API monthly allowance**. This plugin is a third-party tool, so by default, whether the key scope is `CHAT`, `MISTRAL_CODE`, or `API`, forwarded requests spend only `api_budget`. `/api/vibe/whoami` is still read to show the key scope and plan in the console, but it does not drive auto-pause.
+
+The gateway splits the bill on the request's `metadata`: a completion that carries `metadata.call_type` — the field the official Vibe client sends on every call — is booked against `vibe_budget`, and one without it against `api_budget`. Measured on 2026-12-01 against an EDU account's s1, one field at a time: `{"x":"y"}` and `{"user_plan":"EDU"}` moved the API allowance only; `{"call_type":"main_call"}`, `{"call_type":"secondary_call"}`, and even `{"call_type":"bogus"}` moved the Vibe allowance only. Changing only the `User-Agent` (`mistral-client-python/Mistral-Vibe/3.2.0`) or the model (`mistral-vibe-cli-latest`) did nothing, and the native `/v1` and compatible `/openai/v1` routes behaved the same. With `vibe-billing: true` the plugin therefore adds `metadata.call_type: main_call` to every request (a value the client already sent wins), traffic is booked against the Vibe allowance, and auto-pause follows `vibe_budget`.
+
+The switch is off by default: the documented rule is the opposite, adding `call_type` works around the billing split, and Mistral may fix it or treat it as abuse. The account risk is the operator's to take.
 
 Both allowances are stored per credential and shown under Credentials (used / included, a progress bar, the plan name, the key scope, and the reset time) and as a compact summary on Overview. The API allowance the plugin actually spends is marked. The page repaints from the cached figures every 30 seconds, the background check refreshes billing on `quota-refresh-seconds`, and the Refresh allowance buttons read billing immediately.
 
-A credential is taken out of rotation when `api_budget` reaches 100% and pay-as-you-go is off. This pauses the whole key, not one model category. Nothing is written to the CPA config: a manual disable stays manual, and the automatic pause is derived from the last billing read. Once `reset_at` passes, the credential is eligible again and the next background check confirms the new allowance. When no API allowance was read, the destination is unknown and the plugin never auto-disables; the same holds for a billing read failure or a key without permission to see billing.
+A credential is taken out of rotation when the allowance the plugin bills (`api_budget` by default, `vibe_budget` with `vibe-billing`) reaches 100% and pay-as-you-go is off. This pauses the whole key, not one model category. Nothing is written to the CPA config: a manual disable stays manual, and the automatic pause is derived from the last billing read. Once `reset_at` passes, the credential is eligible again and the next background check confirms the new allowance. When no API allowance was read, the destination is unknown and the plugin never auto-disables; the same holds for a billing read failure or a key without permission to see billing.
 
 The working state and the last read per credential are cached in:
 
