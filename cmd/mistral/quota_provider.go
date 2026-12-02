@@ -71,11 +71,27 @@ func quotaCredentialFor(current settings, authID string) (credential, bool) {
 
 func quotaFetchResponse(current settings, cred credential, snapshot quotaSnapshot) map[string]any {
 	response := map[string]any{}
-	if snapshot.PlanName != "" || snapshot.PlanType != "" {
-		response["subscription"] = map[string]any{
-			"plan":     snapshot.PlanName,
-			"tierName": snapshot.PlanType,
+	// The management center labels the plan with tierName first and falls back
+	// to plan, while other clients read plan first. Both therefore carry the
+	// human plan name; tierId keeps the key scope (CHAT / API / CODE) for
+	// consumers that need it. Sending PlanType as tierName used to make the
+	// CPA quota card show "CHAT" instead of the actual plan.
+	planName := strings.TrimSpace(snapshot.PlanName)
+	planType := strings.TrimSpace(snapshot.PlanType)
+	planLabel := planName
+	if planLabel == "" {
+		planLabel = planType
+	}
+	if planLabel != "" || planType != "" {
+		subscription := map[string]any{}
+		if planLabel != "" {
+			subscription["plan"] = planLabel
+			subscription["tierName"] = planLabel
 		}
+		if planType != "" {
+			subscription["tierId"] = planType
+		}
+		response["subscription"] = subscription
 	}
 	summary := make([]map[string]any, 0, 2)
 	groups := make([]map[string]any, 0, 2)

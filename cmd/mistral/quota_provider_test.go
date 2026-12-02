@@ -62,6 +62,7 @@ func TestQuotaFetchResponseDescribesBothAllowances(t *testing.T) {
 		Subscription struct {
 			Plan     string `json:"plan"`
 			TierName string `json:"tierName"`
+			TierID   string `json:"tierId"`
 		} `json:"subscription"`
 		Summary []struct {
 			Key    string  `json:"key"`
@@ -81,8 +82,13 @@ func TestQuotaFetchResponseDescribesBothAllowances(t *testing.T) {
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
 	}
-	if decoded.Subscription.Plan != "EDU" || decoded.Subscription.TierName != "CHAT" {
+	// The management center reads tierName first, so the human plan name must
+	// win there; the key scope stays available as tierId.
+	if decoded.Subscription.Plan != "EDU" || decoded.Subscription.TierName != "EDU" {
 		t.Fatalf("subscription = %#v", decoded.Subscription)
+	}
+	if decoded.Subscription.TierID != "CHAT" {
+		t.Fatalf("subscription scope = %#v", decoded.Subscription)
 	}
 	if len(decoded.Summary) != 2 {
 		t.Fatalf("summary = %#v", decoded.Summary)
