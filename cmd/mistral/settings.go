@@ -22,6 +22,18 @@ const (
 	// before it is treated as stalled. It matches the upstream Vibe client's
 	// 300s idle limit.
 	defaultStreamIdleSeconds = 300
+	// defaultFirstByteSeconds bounds the wait for response headers on a direct
+	// stream. Headers only arrive once the model starts producing output, so
+	// this is the first-token budget, not a round-trip budget: at high effort
+	// a long prompt legitimately stays silent for minutes. 300s is where the
+	// observed traffic separates — every first token that arrived did so
+	// within 232s, and every attempt still silent at 464s never produced a
+	// byte. The upstream Vibe client waits 720s for the same thing, but that
+	// also holds a dead request far past the point its caller gave up. Unlike
+	// stream-idle-seconds this budget covers the time before the response body
+	// exists, so it is the only cutoff that can end a request whose headers
+	// never arrive.
+	defaultFirstByteSeconds = 300
 )
 
 type settings struct {
@@ -30,6 +42,7 @@ type settings struct {
 	Endpoint            string
 	LogRetention        int
 	StreamIdleSeconds   int
+	FirstByteSeconds    int
 	Failover            bool
 	IgnoreProxy         bool
 	CooldownSeconds     int
@@ -151,6 +164,7 @@ func defaultSettings() settings {
 		// upstream Vibe client allows 300s of idle for the same reason; below
 		// that the guard would abort healthy generations.
 		StreamIdleSeconds:   defaultStreamIdleSeconds,
+		FirstByteSeconds:    defaultFirstByteSeconds,
 		QuotaMonitoring:     true,
 		QuotaRefreshSeconds: 60,
 		// On by default: the operator ships this plugin for Vibe-plan accounts,
@@ -193,6 +207,12 @@ func parseSettings(configYAML []byte) settings {
 	if parsed.StreamIdleSeconds != nil {
 		current.StreamIdleSeconds = *parsed.StreamIdleSeconds
 	}
+	// 0 disables the first-byte budget, like stream-idle-seconds. Anything
+	// above the gateway's own 15-minute ceiling only makes the plugin wait
+	// longer than the upstream ever would.
+	if parsed.FirstByteSeconds != nil {
+		current.FirstByteSeconds = clampInt(*parsed.FirstByteSeconds, 0, 900)
+	}
 	if parsed.Failover != nil {
 		current.Failover = *parsed.Failover
 	}
@@ -229,6 +249,7 @@ type parsedSettings struct {
 	APIKey              string
 	LogRetention        int
 	StreamIdleSeconds   *int
+	FirstByteSeconds    *int
 	Failover            *bool
 	IgnoreProxy         *bool
 	CooldownSeconds     *int
@@ -364,6 +385,11 @@ func parseSettingsText(text string) parsedSettings {
 			if _, scanErr := fmt.Sscanf(value, "%d", &idle); scanErr == nil {
 				out.StreamIdleSeconds = &idle
 			}
+		case name == "first-byte-seconds" || name == "first_byte_seconds":
+			var firstByte int
+			if _, scanErr := fmt.Sscanf(value, "%d", &firstByte); scanErr == nil {
+				out.FirstByteSeconds = &firstByte
+			}
 		case name == "failover":
 			enabled := value == "true" || value == "1" || value == "yes" || value == "on"
 			out.Failover = &enabled
@@ -469,6 +495,7 @@ func renderPluginBlock(s settings) string {
 	fmt.Fprintf(&buf, "      endpoint: %s\n", quoteYAML(normalizeEndpoint(s.Endpoint)))
 	fmt.Fprintf(&buf, "      log-retention: %d\n", s.LogRetention)
 	fmt.Fprintf(&buf, "      stream-idle-seconds: %d\n", s.StreamIdleSeconds)
+	fmt.Fprintf(&buf, "      first-byte-seconds: %d\n", s.FirstByteSeconds)
 	fmt.Fprintf(&buf, "      failover: %t\n", s.Failover)
 	fmt.Fprintf(&buf, "      ignore-proxy: %t\n", s.IgnoreProxy)
 	fmt.Fprintf(&buf, "      cooldown-seconds: %d\n", s.CooldownSeconds)

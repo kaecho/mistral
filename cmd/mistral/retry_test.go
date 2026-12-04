@@ -129,19 +129,21 @@ func TestExecuteDoesNotRetryClientError(t *testing.T) {
 	}
 }
 
-func TestDirectStreamTransportBoundsHeaderWait(t *testing.T) {
-	transport := directStreamTransport()
+func TestDirectStreamTransportUsesConfiguredBudget(t *testing.T) {
+	transport := directStreamTransportFor(60 * time.Second)
 	if transport == nil {
 		t.Fatal("direct stream transport is nil")
 	}
 	if transport.Proxy != nil {
 		t.Fatal("direct stream transport must not use a proxy")
 	}
-	if transport.ResponseHeaderTimeout != directHeaderTimeout {
-		t.Fatalf("ResponseHeaderTimeout = %v, want %v", transport.ResponseHeaderTimeout, directHeaderTimeout)
+	if transport.ResponseHeaderTimeout != 60*time.Second {
+		t.Fatalf("ResponseHeaderTimeout = %v, want 60s", transport.ResponseHeaderTimeout)
 	}
-	if directHeaderTimeout <= 0 {
-		t.Fatal("direct header timeout must be positive")
+	// A changed setting has to take effect on the shared transport.
+	changed := directStreamTransportFor(180 * time.Second)
+	if changed.ResponseHeaderTimeout != 180*time.Second {
+		t.Fatalf("ResponseHeaderTimeout after change = %v, want 180s", changed.ResponseHeaderTimeout)
 	}
 }
 

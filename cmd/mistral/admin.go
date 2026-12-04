@@ -49,6 +49,7 @@ func publicState() map[string]any {
 		"endpoint": normalizeEndpoint(current.Endpoint), "chat_endpoint": chatEndpoint,
 		"log_retention":       current.LogRetention,
 		"stream_idle_seconds": current.StreamIdleSeconds,
+		"first_byte_seconds":  current.FirstByteSeconds,
 		"failover":            current.Failover, "ignore_proxy": current.IgnoreProxy,
 		"cooldown_seconds":      current.CooldownSeconds,
 		"quota_monitoring":      current.QuotaMonitoring,
@@ -81,6 +82,7 @@ type adminRequest struct {
 	Endpoint          string       `json:"endpoint"`
 	LogRetention      int          `json:"log_retention"`
 	StreamIdleSeconds *int         `json:"stream_idle_seconds"`
+	FirstByteSeconds  *int         `json:"first_byte_seconds"`
 	Failover          *bool        `json:"failover"`
 	IgnoreProxy       *bool        `json:"ignore_proxy"`
 	CooldownSeconds   *int         `json:"cooldown_seconds"`
@@ -186,6 +188,9 @@ func handleAdmin(body []byte, callbackID string) (int, []byte) {
 		}
 		if req.StreamIdleSeconds != nil {
 			next.StreamIdleSeconds = *req.StreamIdleSeconds
+		}
+		if req.FirstByteSeconds != nil {
+			next.FirstByteSeconds = *req.FirstByteSeconds
 		}
 		if req.Failover != nil {
 			next.Failover = *req.Failover
@@ -309,6 +314,9 @@ func validateRuntimeSettings(current settings) error {
 	}
 	if current.StreamIdleSeconds < 0 || current.StreamIdleSeconds > 3600 {
 		return fmt.Errorf("stream idle seconds must be between 0 and 3600")
+	}
+	if current.FirstByteSeconds < 0 || current.FirstByteSeconds > 900 {
+		return fmt.Errorf("first byte seconds must be between 0 and 900")
 	}
 	if current.CooldownSeconds < 0 || current.CooldownSeconds > 3600 {
 		return fmt.Errorf("cooldown seconds must be between 0 and 3600")

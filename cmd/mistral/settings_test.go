@@ -174,6 +174,28 @@ func TestIdleDefaultSurvivesConfigWithoutKey(t *testing.T) {
 	}
 }
 
+// A config written before first-byte-seconds existed must keep the 300s
+// budget. An explicit 0 disables the cutoff, and a custom value is kept.
+func TestFirstByteDefaultSurvivesConfigWithoutKey(t *testing.T) {
+	cfg := []byte("    mistral:\n      enabled: true\n      base-url: \"https://api.mistral.ai/v1\"\n")
+	got := parseSettings(cfg)
+	if got.FirstByteSeconds != defaultFirstByteSeconds {
+		t.Fatalf("FirstByteSeconds = %d, want the default %d", got.FirstByteSeconds, defaultFirstByteSeconds)
+	}
+	explicit := parseSettings([]byte("    mistral:\n      first-byte-seconds: 0\n"))
+	if explicit.FirstByteSeconds != 0 {
+		t.Fatalf("explicit 0 = %d, want 0", explicit.FirstByteSeconds)
+	}
+	custom := parseSettings([]byte("    mistral:\n      first-byte-seconds: 60\n"))
+	if custom.FirstByteSeconds != 60 {
+		t.Fatalf("custom = %d, want 60", custom.FirstByteSeconds)
+	}
+	clamped := parseSettings([]byte("    mistral:\n      first-byte-seconds: 5000\n"))
+	if clamped.FirstByteSeconds != 900 {
+		t.Fatalf("out-of-range value = %d, want 900", clamped.FirstByteSeconds)
+	}
+}
+
 func TestChatEndpointSelection(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -222,5 +244,23 @@ func TestRenderPluginBlockIncludesEndpoint(t *testing.T) {
 	block := renderPluginBlock(settings{BaseURL: defaultBaseURL})
 	if !strings.Contains(block, `endpoint: "auto"`) {
 		t.Fatalf("block missing endpoint:\n%s", block)
+	}
+}
+
+func TestValidateFirstByteSeconds(t *testing.T) {
+	valid := defaultSettings()
+	valid.FirstByteSeconds = 60
+	if err := validateRuntimeSettings(valid); err != nil {
+		t.Fatalf("60s rejected: %v", err)
+	}
+	tooHigh := defaultSettings()
+	tooHigh.FirstByteSeconds = 901
+	if err := validateRuntimeSettings(tooHigh); err == nil {
+		t.Fatal("901s should be rejected")
+	}
+	negative := defaultSettings()
+	negative.FirstByteSeconds = -1
+	if err := validateRuntimeSettings(negative); err == nil {
+		t.Fatal("negative budget should be rejected")
 	}
 }

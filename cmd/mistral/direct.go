@@ -15,35 +15,21 @@ import (
 	"time"
 )
 
-// directHeaderTimeout bounds how long a direct request may wait for response
-// headers. Mistral's gateway only gives up on a stuck backend after 15 minutes
-// and answers 504, which is far longer than any client waits, so the plugin
-// fails on its own budget instead of holding the caller for the gateway's.
-//
-// It is deliberately generous. Headers only arrive once the model starts
-// producing output, so this is the budget for the first token, not for a
-// round-trip: at the high effort settings a long prompt legitimately says
-// nothing for minutes. The upstream Vibe client waits 720s for the same thing.
-// A value far below that aborts healthy requests, and each abort costs the
-// whole generation.
-//
-// This budget is deliberately independent of stream-idle-seconds: that cutoff
-// governs the silence *between* frames once a stream is open, while the first
-// token of a max-effort turn is a known long wait (5% of the observed traffic
-// needs more than a minute, and 120s was tried here and reverted for cutting
-// healthy requests).
-//
-// 300s is where the observed traffic separates: every first token that arrived
-// did so within 232s, and every attempt still silent at 464s never produced a
-// byte at all. Waiting longer than this only holds a request whose caller has
-// already given up — a five-minute budget was burning ten minutes per stalled
-// turn across the retry.
-const directHeaderTimeout = 300 * time.Second
+// The first-byte budget is the operator's first-byte-seconds setting
+// (defaultFirstByteSeconds when the key is absent). Headers only arrive once
+// the model starts producing output, so this is the budget for the first
+// token, not for a round-trip: at the high effort settings a long prompt
+// legitimately says nothing for minutes. The setting is deliberately
+// independent of stream-idle-seconds: that cutoff governs the silence
+// *between* frames once a stream is open, while this one covers the time
+// before the response body exists. It is the only cutoff left for an attempt
+// whose headers never arrive at all.
 
 // errFirstByteTimeout marks an attempt that produced no response header within
-// directHeaderTimeout. It is distinct from a transport failure because the
-// whole first-token budget is already gone: retrying cannot fit inside any
-// caller's patience, and a failover would spend the same budget again.
+// the configured first-byte budget. It is distinct from a transport failure
+// because the whole first-token budget is already gone: retrying cannot fit
+// inside any caller's patience, and a failover would spend the same budget
+// again.
 var errFirstByteTimeout = errors.New("upstream first byte timeout")
 
 // statusClientGone is the non-standard 499 the plugin records when the
@@ -82,8 +68,9 @@ var (
 	directTransportOnce sync.Once
 	directTransportPool *http.Transport
 
-	directStreamTransportOnce sync.Once
-	directStreamTransportPool *http.Transport
+	directStreamMu      sync.Mutex
+	directStreamPool    *http.Transport
+	directStreamTimeout time.Duration
 )
 
 // directTransport bypasses every proxy, including the process environment.
@@ -103,16 +90,23 @@ func directTransport() *http.Transport {
 	return directTransportPool
 }
 
-// directStreamTransport is the streaming variant: it keeps the direct dialing
-// but bounds the wait for response headers. The body itself is never subject to
-// this timeout, so long generations still stream to completion.
-func directStreamTransport() *http.Transport {
-	directStreamTransportOnce.Do(func() {
-		clone := directTransport().Clone()
-		clone.ResponseHeaderTimeout = directHeaderTimeout
-		directStreamTransportPool = clone
-	})
-	return directStreamTransportPool
+// directStreamTransportFor is the streaming variant: it keeps the direct
+// dialing but bounds the wait for response headers with the configured budget.
+// The body itself is never subject to this timeout, so long generations still
+// stream to completion. The transport is cached per budget: rebuilding it on
+// every request would throw away the connection pool and reopen TLS each turn,
+// while mutating the cached transport in place would race concurrent requests.
+func directStreamTransportFor(firstByte time.Duration) *http.Transport {
+	directStreamMu.Lock()
+	defer directStreamMu.Unlock()
+	if directStreamPool != nil && directStreamTimeout == firstByte {
+		return directStreamPool
+	}
+	clone := directTransport().Clone()
+	clone.ResponseHeaderTimeout = firstByte
+	directStreamPool = clone
+	directStreamTimeout = firstByte
+	return directStreamPool
 }
 
 // directContextPoll is how often an in-flight direct request asks the host
@@ -125,12 +119,13 @@ var directContextPoll = 2 * time.Second
 // arrive; the caller reads the body.
 //
 // The wait is cancellable. A first token legitimately takes minutes at high
-// effort, so the header budget is 300s, but the caller often gives up long
-// before that: the host cancels the request context when the downstream
-// disconnects or abandons an attempt, and without a watcher the plugin would
-// sit on a dead upstream until the budget ran out and then report a timeout
-// nobody read. watchDownstream turns that into an immediate 499.
-func directStreamOpen(callbackID, url string, headers map[string][]string, body []byte) (*http.Response, error) {
+// effort, so the header budget defaults to 300s (first-byte-seconds), but the
+// caller often gives up long before that: the host cancels the request context
+// when the downstream disconnects or abandons an attempt, and without a watcher
+// the plugin would sit on a dead upstream until the budget ran out and then
+// report a timeout nobody read. watchDownstream turns that into an immediate
+// 499.
+func directStreamOpen(callbackID, url string, headers map[string][]string, body []byte, firstByte time.Duration) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	// The context outlives this function: it governs the response body, and
 	// cancelling it once headers arrive would abort the generation the caller
@@ -161,14 +156,14 @@ func directStreamOpen(callbackID, url string, headers map[string][]string, body 
 	}
 	// Keep the connection open for streaming; only the wait for response
 	// headers is bounded, the idle cutoff is enforced by pumpDirectStream.
-	client := &http.Client{Transport: directStreamTransport()}
+	client := &http.Client{Transport: directStreamTransportFor(firstByte)}
 	response, err := client.Do(request)
 	if err != nil {
 		if lost.Load() {
 			return nil, errDownstreamGone
 		}
 		if isHeaderTimeout(err) {
-			return nil, firstByteTimeoutError()
+			return nil, firstByteTimeoutError(firstByte)
 		}
 		return nil, fmt.Errorf("direct upstream request: %w", err)
 	}
@@ -200,7 +195,14 @@ func (b *requestContextBody) Close() error {
 // the request context on every poll; an unsupported method (older host) or a
 // malformed answer stops the watcher instead of cancelling healthy requests.
 func watchDownstream(callbackID string, stop <-chan struct{}, cancel context.CancelFunc, lost *atomic.Bool) {
-	ticker := time.NewTicker(directContextPoll)
+	watchDownstreamWith(callbackID, stop, cancel, lost, directContextPoll, hostContextDone)
+}
+
+// watchDownstreamWith takes the poll interval and the host probe as arguments
+// so tests can drive the watcher without mutating package globals while a
+// previous watcher is still running.
+func watchDownstreamWith(callbackID string, stop <-chan struct{}, cancel context.CancelFunc, lost *atomic.Bool, poll time.Duration, probe func(string) (bool, error)) {
+	ticker := time.NewTicker(poll)
 	defer ticker.Stop()
 	for {
 		select {
@@ -208,7 +210,7 @@ func watchDownstream(callbackID string, stop <-chan struct{}, cancel context.Can
 			return
 		case <-ticker.C:
 		}
-		done, err := hostContextDone(callbackID)
+		done, err := probe(callbackID)
 		if err != nil {
 			return
 		}
@@ -242,9 +244,11 @@ var hostContextDone = func(callbackID string) (bool, error) {
 // firstByteTimeoutError names our own budget instead of quoting the transport.
 // Go words the deadline "timeout awaiting response headers" behind an
 // "http2:" or "net/http:" prefix; operators read that as an HTTP/2 fault and
-// the wording hid the fact that this is a deliberate cutoff.
-func firstByteTimeoutError() error {
-	return fmt.Errorf("%w after %s without response headers", errFirstByteTimeout, directHeaderTimeout)
+// the wording hid the fact that this is a deliberate cutoff. Seconds are
+// spelled out because the operator set them in seconds, and time.Duration
+// would render 60s as "1m0s".
+func firstByteTimeoutError(budget time.Duration) error {
+	return fmt.Errorf("%w after %ds without response headers", errFirstByteTimeout, int(budget/time.Second))
 }
 
 // isHeaderTimeout recognises the transport's response-header deadline. Go

@@ -76,7 +76,8 @@ plugins:
       console-url: "https://console.mistral.ai"
       endpoint: "auto"
       log-retention: 200
-      stream-idle-seconds: 0
+      stream-idle-seconds: 300
+      first-byte-seconds: 300
       failover: true
       ignore-proxy: false
       cooldown-seconds: 60
@@ -109,7 +110,8 @@ plugins:
 | `endpoint` | `auto`（默认）、`openai` 或 `native`。`auto` 在官方地址上用 `https://api.mistral.ai/openai/v1/chat/completions`，自定义地址上保持原生 `/chat/completions`；`openai` 强制走兼容端点；`native` 强制回原生端点。兼容端点接受 `store=false`、`developer`、`reasoning_content`、`seed`、`user`、`metadata`、`max_completion_tokens` 等原生端点会 422 的字段，并直接返回 `reasoning_content`。 |
 | `console-url` | 控制台地址，用来读 `/api/vibe/whoami` 显示 key 类型和套餐名。默认 `https://console.mistral.ai`。留空则控制台不显示 key 类型；自动停用只看 `api_budget`，不受影响。 |
 | `log-retention` | 保留多少条请求日志，范围 10 到 5000。 |
-| `stream-idle-seconds` | 流式空闲截断。0 关闭，大于 0 时上游超过这个秒数没有模型输出就取消本次流，并按超时告知客户端。 |
+| `stream-idle-seconds` | 流式空闲截断。0 关闭，大于 0 时上游超过这个秒数没有模型输出就取消本次流，并按超时告知客户端。默认 300。 |
+| `first-byte-seconds` | 直连流式请求的首字预算。0 关闭，大于 0 时超过这个秒数还没收到响应头就取消本次尝试并按超时上报。默认 300，只作用于直连。 |
 | `failover` | 打开后，上游失败会按优先级尝试下一把凭据。关闭时只用当前排在最前的一把。 |
 | `ignore-proxy` | 打开后插件直连 Mistral，不走 CPA 的全局代理。默认关闭。 |
 | `cooldown-seconds` | 失败后的基础冷却秒数，范围 0 到 3600。0 表示不冷却，但仍然会按顺序切换。 |
@@ -235,13 +237,15 @@ CPA 重启后先按上一次的数字显示。后台检查不依赖管理页会�
 
 ## 流式截断
 
-`stream-idle-seconds` 大于 0 时，插件会对上游流挂一个看门狗，检查最近一次真正收到模型输出的时间。超过阈值没有输出就取消上游请求，同时关闭下游流。
+卡住的请求会在两个不同位置失败，所以有两个独立的预算。
 
-这个截断管的是「帧与帧之间的沉默」，不管第一包：响应头要等模型开始回答才会下发，`max` 档位的一轮经常在首字之前安静好几分钟（上游 Vibe 客户端给这段等待的是 720 秒）。真正一个字节都没有的直连请求由单独的 300 秒首字预算兜底，超时直接 504，不再重试。
+`stream-idle-seconds`（默认 300，0 关闭）管的是响应开始之后的沉默。插件会对上游流挂一个看门狗，检查最近一次真正收到模型输出的时间。超过阈值没有输出就取消上游请求，同时关闭下游流。
 
-被截断的流按超时上报：请求日志写 504 和 `upstream timed out after Ns without model output`，客户端收到同样原因的 SSE error 事件，紧跟一个 `[DONE]`。客户端会把超时当成可重试，所以卡住的流会自愈，而不是把整轮判死。这个值不要设得太小：Mistral 的 tool call 是生成完整后才下发，60 秒会把正在生成工具调用的正常请求掐掉。0 表示关闭，默认就是关闭。
+`first-byte-seconds`（默认 300，0 关闭，只作用于直连）管的是等待响应头。响应头要等模型开始回答才会下发，所以这是首字预算，不是往返预算：`max` 档位的一轮经常在首字之前安静好几分钟。把它调小可以让已经死掉的尝试更早结束；观测到的健康首字最慢到过 232 秒，低于这个值就会掐掉本来能成功的轮次。它只在 `ignore-proxy` 打开、插件自己连 Mistral 时生效；走宿主桥时这段等待由宿主的 HTTP 客户端负责。
 
-等首字的这 300 秒是可取消的：直连请求在等响应头期间，插件每两秒问一次宿主这个请求是否还有人要；客户端断开或放弃这一轮时，上游连接立即丢掉，日志记 499 `downstream stream closed before the response was delivered`，而不是抱着死连接等满预算。自己这边的首字超时记成 `upstream first byte timeout after 5m0s without response headers`，不再带 Go 的 `http2: timeout awaiting response headers` 文案——那句话看起来像 HTTP/2 故障，其实不是。
+被空闲截断的流按超时上报：请求日志写 504 和 `upstream timed out after Ns without model output`，客户端收到同样原因的 SSE error 事件，紧跟一个 `[DONE]`。直连尝试如果连响应头都没回来，日志写 504 和 `upstream first byte timeout after Ns without response headers`。客户端会把超时当成可重试，所以卡住的流会自愈，而不是把整轮判死。空闲截断这个值不要设得太小：Mistral 的 tool call 是生成完整后才下发，60 秒会把正在生成工具调用的正常请求掐掉。
+
+等首字的这段预算是可取消的：直连请求在等响应头期间，插件每两秒问一次宿主这个请求是否还有人要；客户端断开或放弃这一轮时，上游连接立即丢掉，日志记 499 `downstream stream closed before the response was delivered`，而不是抱着死连接等满预算。
 
 ## 从源码构建
 

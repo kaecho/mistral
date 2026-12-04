@@ -76,7 +76,8 @@ plugins:
       console-url: "https://console.mistral.ai"
       endpoint: "auto"
       log-retention: 200
-      stream-idle-seconds: 0
+      stream-idle-seconds: 300
+      first-byte-seconds: 300
       failover: true
       ignore-proxy: false
       cooldown-seconds: 60
@@ -109,7 +110,8 @@ plugins:
 | `endpoint` | `auto` (default), `openai`, or `native`. `auto` uses `https://api.mistral.ai/openai/v1/chat/completions` on the official host and keeps the native `/chat/completions` path on a custom host; `openai` forces the compatibility facade; `native` forces the old route. The facade accepts `store=false`, `developer`, `reasoning_content`, `seed`, `user`, `metadata`, `max_completion_tokens` and similar fields the native route rejects with 422, and returns thinking as `reasoning_content` directly. |
 | `console-url` | Console origin used to show the key scope and plan from `/api/vibe/whoami`. Defaults to `https://console.mistral.ai`. Empty hides the scope; auto-pause only uses `api_budget` and is unaffected. |
 | `log-retention` | Number of request log entries to keep, from 10 to 5000. |
-| `stream-idle-seconds` | Stream idle cutoff. 0 disables it. Above 0, an upstream stream is cancelled after this many seconds without model output, and the client is told it timed out. |
+| `stream-idle-seconds` | Stream idle cutoff. 0 disables it. Above 0, an upstream stream is cancelled after this many seconds without model output, and the client is told it timed out. Default 300. |
+| `first-byte-seconds` | Direct-stream first-byte budget. 0 disables it. Above 0, an attempt that produces no response headers within this many seconds is cancelled and reported as a timeout. Default 300; applies only when `ignore-proxy` is on. |
 | `failover` | When enabled, a failed upstream attempt moves to the next credential by priority. When disabled, only the first credential in the current order is used. |
 | `ignore-proxy` | When enabled, the plugin connects to Mistral directly and bypasses CPA's global proxy. Off by default. |
 | `cooldown-seconds` | Base cooldown after a failure, from 0 to 3600. 0 disables cooldown, but failover still moves through the list. |
@@ -236,33 +238,38 @@ The Logs tab shows the latest 50, 100, or 200 entries, filters by status, and li
 
 ## Stream cutoff
 
-When `stream-idle-seconds` is above 0, the plugin arms a watchdog on the upstream
-stream and checks the time of the last real model output. If the threshold passes
-with no output, it cancels the upstream request and closes the downstream stream.
+There are two independent budgets, because a stalled request can fail at two
+different points.
 
-The cutoff covers silence between frames, not the wait for the first byte: headers
-only arrive when the model starts answering, and a `max`-effort turn legitimately
-stays quiet for minutes before its first token (the upstream Vibe client allows
-720s for the same wait). A direct attempt that produces no byte at all is bounded
-by a separate 600s first-token budget instead, and it is retried.
+`stream-idle-seconds` (default 300, 0 disables) covers silence after the
+response has started. The plugin arms a watchdog on the upstream stream and
+checks the time of the last real model output. If the threshold passes with no
+output, it cancels the upstream request and closes the downstream stream.
 
-A stream the cutoff stops is reported as a timeout: the request log records 504
-with `upstream timed out after Ns without model output`, and the client receives
-the same reason in the SSE error event followed by `[DONE]`. Clients retry a
-timeout, so a stalled stream recovers instead of failing the turn. Do not set this
-value too low: 60s cuts turns whose tool call is being generated whole, because
-Mistral only sends the call at the end. 0 disables the cutoff, which is the
-default.
+`first-byte-seconds` (default 300, 0 disables, direct connections only) covers
+the wait for response headers. Headers only arrive when the model starts
+answering, so this is the first-token budget, not a round-trip: a max-effort turn
+legitimately stays quiet for minutes before its first token. Set it lower to stop
+a dead attempt sooner; the observed healthy tail reached 232s, so values below
+that will cut turns that would have succeeded. It applies only when
+`ignore-proxy` is on and the plugin dials Mistral itself; with the host bridge the
+host's HTTP client owns that wait.
 
-The wait for the first byte is bounded by `300s` and it is cancellable. While a
-direct attempt waits for headers, the plugin asks the host every two seconds
-whether the request is still wanted; when the client disconnects or abandons the
-attempt, the upstream connection is dropped immediately and the request is logged
-as 499 `downstream stream closed before the response was delivered` instead of
-holding a dead connection for the full budget. A first-byte timeout of our own is
-logged as `upstream first byte timeout after 5m0s without response headers` — the
-budget, not the transport's `http2: timeout awaiting response headers` wording,
-which reads like an HTTP/2 fault and is not one.
+A stream the idle cutoff stops is reported as a timeout: the request log records
+504 with `upstream timed out after Ns without model output`, and the client
+receives the same reason in the SSE error event followed by `[DONE]`. A direct
+attempt whose headers never arrive records 504 with
+`upstream first byte timeout after Ns without response headers`. Clients retry a
+timeout, so a stalled stream recovers instead of failing the turn. Do not set the
+idle value too low: 60s cuts turns whose tool call is being generated whole,
+because Mistral only sends the call at the end.
+
+The wait for the first byte is cancellable. While a direct attempt waits for
+headers, the plugin asks the host every two seconds whether the request is still
+wanted; when the client disconnects or abandons the attempt, the upstream
+connection is dropped immediately and the request is logged as 499
+`downstream stream closed before the response was delivered` instead of holding
+a dead connection for the full budget.
 
 ## Build from source
 

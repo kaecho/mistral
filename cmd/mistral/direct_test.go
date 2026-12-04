@@ -86,16 +86,18 @@ func TestDownstreamGoneMessageIsNotHostWording(t *testing.T) {
 }
 
 // The first-token budget is not the inter-token cutoff. A max-effort turn
-// legitimately says nothing for minutes before its first byte, so the budget has
-// to clear the healthy tail (232s in the observed traffic) and stay below the
-// point where waiting is pure waste (a 600s budget held a dead request for ten
-// minutes across the retry).
-func TestDirectHeaderTimeoutFitsTheObservedTail(t *testing.T) {
-	if directHeaderTimeout < 240*time.Second {
-		t.Fatalf("directHeaderTimeout = %s, below the longest healthy first token", directHeaderTimeout)
+// legitimately says nothing for minutes before its first byte, so the default
+// has to clear the healthy tail (232s in the observed traffic) and stay below
+// the point where waiting is pure waste (a 600s budget held a dead request for
+// ten minutes across the retry). Operators can lower it with
+// first-byte-seconds; the default is what protects healthy turns.
+func TestDefaultFirstByteBudgetFitsTheObservedTail(t *testing.T) {
+	budget := time.Duration(defaultSettings().FirstByteSeconds) * time.Second
+	if budget < 240*time.Second {
+		t.Fatalf("default first-byte budget = %s, below the longest healthy first token", budget)
 	}
-	if directHeaderTimeout > 600*time.Second {
-		t.Fatalf("directHeaderTimeout = %s, past the point where every attempt was already dead", directHeaderTimeout)
+	if budget > 600*time.Second {
+		t.Fatalf("default first-byte budget = %s, past the point where every attempt was already dead", budget)
 	}
 }
 
@@ -122,7 +124,7 @@ func TestIsHeaderTimeout(t *testing.T) {
 // Go's HTTP/2 wording: that string sent earlier investigations after the wrong
 // bug and says nothing an operator can act on.
 func TestFirstByteTimeoutErrorWording(t *testing.T) {
-	err := firstByteTimeoutError()
+	err := firstByteTimeoutError(60 * time.Second)
 	if !errors.Is(err, errFirstByteTimeout) {
 		t.Fatalf("error = %v, want errFirstByteTimeout", err)
 	}
@@ -132,20 +134,38 @@ func TestFirstByteTimeoutErrorWording(t *testing.T) {
 	if !strings.Contains(err.Error(), "without response headers") {
 		t.Fatalf("error does not name the stall: %v", err)
 	}
+	if !strings.Contains(err.Error(), "after 60s") {
+		t.Fatalf("error does not name the configured budget: %v", err)
+	}
+}
+
+// The budget has to reach the transport per request, not stay pinned to the
+// compile-time default: a 60s setting that still waits 300s is the bug the
+// setting exists to prevent.
+func TestFirstByteBudgetIsConfigurable(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Never send headers; the client has to enforce its own budget.
+		time.Sleep(2 * time.Second)
+	}))
+	defer server.Close()
+
+	started := time.Now()
+	_, err := directStreamOpen("", server.URL, nil, []byte(`{}`), time.Second)
+	if !errors.Is(err, errFirstByteTimeout) {
+		t.Fatalf("error = %v, want errFirstByteTimeout", err)
+	}
+	if elapsed := time.Since(started); elapsed > 3*time.Second {
+		t.Fatalf("first-byte cutoff took %s, want about 1s", elapsed)
+	}
 }
 
 func TestWatchDownstreamCancelsOnHostDone(t *testing.T) {
-	previousPoll, previousDone := directContextPoll, hostContextDone
-	directContextPoll = 5 * time.Millisecond
-	hostContextDone = func(string) (bool, error) { return true, nil }
-	defer func() { directContextPoll, hostContextDone = previousPoll, previousDone }()
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var lost atomic.Bool
 	stop := make(chan struct{})
 	defer close(stop)
-	go watchDownstream("cb", stop, cancel, &lost)
+	go watchDownstreamWith("cb", stop, cancel, &lost, 5*time.Millisecond, func(string) (bool, error) { return true, nil })
 
 	select {
 	case <-ctx.Done():
@@ -160,17 +180,14 @@ func TestWatchDownstreamCancelsOnHostDone(t *testing.T) {
 // An older host answers the context call with an error. Cancelling then would
 // abort every healthy stream, so the watcher has to stand down.
 func TestWatchDownstreamStandsDownWithoutHostSupport(t *testing.T) {
-	previousPoll, previousDone := directContextPoll, hostContextDone
-	directContextPoll = 5 * time.Millisecond
-	hostContextDone = func(string) (bool, error) { return false, errors.New("unsupported host callback") }
-	defer func() { directContextPoll, hostContextDone = previousPoll, previousDone }()
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var lost atomic.Bool
 	stop := make(chan struct{})
 	defer close(stop)
-	go watchDownstream("cb", stop, cancel, &lost)
+	go watchDownstreamWith("cb", stop, cancel, &lost, 5*time.Millisecond, func(string) (bool, error) {
+		return false, errors.New("unsupported host callback")
+	})
 
 	select {
 	case <-ctx.Done():
@@ -199,7 +216,7 @@ func TestDirectStreamOpenKeepsBodyReadable(t *testing.T) {
 	}))
 	defer server.Close()
 
-	response, err := directStreamOpen("", server.URL, nil, []byte(`{}`))
+	response, err := directStreamOpen("", server.URL, nil, []byte(`{}`), 10*time.Second)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

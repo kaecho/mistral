@@ -447,9 +447,11 @@ attempts:
 }
 
 func streamUpstream(callbackID, streamID, upstreamURL string, headers map[string][]string, payload []byte, started time.Time, entry requestLog, direct bool) (int, error) {
-	idle := loadSettings().StreamIdleSeconds
+	current := loadSettings()
+	idle := current.StreamIdleSeconds
 	if direct {
-		resp, errOpen := directStreamOpen(callbackID, upstreamURL, headers, payload)
+		firstByte := time.Duration(current.FirstByteSeconds) * time.Second
+		resp, errOpen := directStreamOpen(callbackID, upstreamURL, headers, payload, firstByte)
 		if errOpen != nil {
 			if errors.Is(errOpen, errDownstreamGone) {
 				// The client or the host abandoned the turn while we were

@@ -274,6 +274,7 @@ const STRINGS = {
     failoverOn: '开启 · 冷却 {n}s',
     off: '关闭',
     idleCutoff: '流空闲截断',
+    firstByte: '首字超时',
     logRetention: '日志保留',
     entriesCount: '{n} 条',
     healthy: '正常',
@@ -365,6 +366,7 @@ const STRINGS = {
     endpointNative: '原生 (/v1)',
     logRetentionHint: '10 到 5000。',
     idleHint: '0 为关闭，单位秒。',
+    firstByteHint: '等待上游响应头的上限，单位秒；0 为不限制。默认 300，只作用于直连。',
     cooldown: '冷却基数',
     cooldownHint: '0 表示不冷却，单位秒。',
     failoverHint: '401、403、429、5xx、传输错误时换下一把。',
@@ -501,6 +503,7 @@ const STRINGS = {
     failoverOn: 'On · {n}s cooldown',
     off: 'Off',
     idleCutoff: 'Idle cutoff',
+    firstByte: 'First-byte timeout',
     logRetention: 'Log retention',
     entriesCount: '{n} entries',
     healthy: 'Healthy',
@@ -592,6 +595,7 @@ const STRINGS = {
     endpointNative: 'Native (/v1)',
     logRetentionHint: '10 to 5000.',
     idleHint: 'Seconds. 0 disables it.',
+    firstByteHint: 'Longest wait for upstream response headers, in seconds. 0 removes the limit. Default 300; direct connections only.',
     cooldown: 'Cooldown base',
     cooldownHint: 'Seconds. 0 disables cooldown.',
     failoverHint: 'Move to the next credential on 401, 403, 429, 5xx, or transport errors.',
@@ -1052,6 +1056,7 @@ function renderOverview() {
     + fact(t('failover'), data.failover ? t('failoverOn', {n:data.cooldown_seconds}) : t('off'))
     + fact(t('ignoreProxy'), data.ignore_proxy ? t('ignoreProxyOn') : t('ignoreProxyOff'))
     + fact(t('idleCutoff'), (data.stream_idle_seconds || 0) > 0 ? data.stream_idle_seconds + 's' : t('off'))
+    + fact(t('firstByte'), (data.first_byte_seconds || 0) > 0 ? data.first_byte_seconds + 's' : t('off'))
     + fact(t('logRetention'), t('entriesCount', {n:data.log_retention}))
     + fact(t('monitoring'), data.quota_monitoring ? (t('on') + ' · ' + (data.quota_refresh_seconds || 60) + 's') : t('off'))
     + '</div></div>';
@@ -1278,6 +1283,7 @@ function renderConfig() {
     + '<div class="field full"><label for="console">' + t('consoleUrl') + '<span class="hint">' + t('consoleUrlHint') + '</span></label><input id="console" value="' + esc(data.console_url || '') + '"></div>'
     + '<div class="field"><label for="keep">' + t('logRetention') + '<span class="hint">' + t('logRetentionHint') + '</span></label><input id="keep" type="number" min="10" max="5000" value="' + data.log_retention + '"></div>'
     + '<div class="field"><label for="idle">' + t('idleCutoff') + '<span class="hint">' + t('idleHint') + '</span></label><input id="idle" type="number" min="0" max="3600" value="' + (data.stream_idle_seconds || 0) + '"></div>'
+    + '<div class="field"><label for="first-byte">' + t('firstByte') + '<span class="hint">' + t('firstByteHint') + '</span></label><input id="first-byte" type="number" min="0" max="900" value="' + (data.first_byte_seconds || 0) + '"></div>'
     + '<div class="field"><label for="cooldown">' + t('cooldown') + '<span class="hint">' + t('cooldownHint') + '</span></label><input id="cooldown" type="number" min="0" max="3600" value="' + data.cooldown_seconds + '"></div>'
     + '<div class="field"><label>' + t('failover') + '<span class="hint">' + t('failoverHint') + '</span></label><span class="switch"><input id="failover" type="checkbox"' + (data.failover ? ' checked' : '') + '> ' + t('on') + '</span></div>'
     + '<div class="field"><label>' + t('ignoreProxy') + '<span class="hint">' + t('ignoreProxyHint') + '</span></label><span class="switch"><input id="ignore-proxy" type="checkbox"' + (data.ignore_proxy ? ' checked' : '') + '> ' + t('on') + '</span></div>'
@@ -1288,7 +1294,7 @@ function renderConfig() {
   document.querySelector('#save-settings').onclick = () => applyAction({
     action:'put-settings', base_url:val('#base'), log_retention:Number(val('#keep')),
     endpoint:val('#endpoint'),
-    stream_idle_seconds:Number(val('#idle')), failover:document.querySelector('#failover').checked,
+    stream_idle_seconds:Number(val('#idle')), first_byte_seconds:Number(val('#first-byte')), failover:document.querySelector('#failover').checked,
     ignore_proxy:document.querySelector('#ignore-proxy').checked,
     vibe_billing:document.querySelector('#vibe-billing').checked,
     cooldown_seconds:Number(val('#cooldown')),
