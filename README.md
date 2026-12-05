@@ -259,8 +259,11 @@ A stream the idle cutoff stops is reported as a timeout: the request log records
 504 with `upstream timed out after Ns without model output`, and the client
 receives the same reason in the SSE error event followed by `[DONE]`. A direct
 attempt whose headers never arrive records 504 with
-`upstream first byte timeout after Ns without response headers`. Clients retry a
-timeout, so a stalled stream recovers instead of failing the turn. Do not set the
+`upstream first byte timeout after Ns without response headers`. That timeout is
+marked request-scoped for CPA: it is returned to the client instead of being
+retried internally, so the caller's own timeout does not fire while a second
+first-byte budget is being spent. Clients retry a timeout, so a stalled stream
+recovers instead of failing the turn. Do not set the
 idle value too low: 60s cuts turns whose tool call is being generated whole,
 because Mistral only sends the call at the end.
 

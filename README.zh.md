@@ -243,7 +243,7 @@ CPA 重启后先按上一次的数字显示。后台检查不依赖管理页会�
 
 `first-byte-seconds`（默认 300，0 关闭，只作用于直连）管的是等待响应头。响应头要等模型开始回答才会下发，所以这是首字预算，不是往返预算：`max` 档位的一轮经常在首字之前安静好几分钟。把它调小可以让已经死掉的尝试更早结束；观测到的健康首字最慢到过 232 秒，低于这个值就会掐掉本来能成功的轮次。它只在 `ignore-proxy` 打开、插件自己连 Mistral 时生效；走宿主桥时这段等待由宿主的 HTTP 客户端负责。
 
-被空闲截断的流按超时上报：请求日志写 504 和 `upstream timed out after Ns without model output`，客户端收到同样原因的 SSE error 事件，紧跟一个 `[DONE]`。直连尝试如果连响应头都没回来，日志写 504 和 `upstream first byte timeout after Ns without response headers`。客户端会把超时当成可重试，所以卡住的流会自愈，而不是把整轮判死。空闲截断这个值不要设得太小：Mistral 的 tool call 是生成完整后才下发，60 秒会把正在生成工具调用的正常请求掐掉。
+被空闲截断的流按超时上报：请求日志写 504 和 `upstream timed out after Ns without model output`，客户端收到同样原因的 SSE error 事件，紧跟一个 `[DONE]`。直连尝试如果连响应头都没回来，日志写 504 和 `upstream first byte timeout after Ns without response headers`。这个超时对 CPA 标记为 request-scoped：直接返回给客户端，不由 CPA 在内部重试，避免客户端自己的超时先到、而第二份首字预算还在等。客户端会把超时当成可重试，所以卡住的流会自愈，而不是把整轮判死。空闲截断这个值不要设得太小：Mistral 的 tool call 是生成完整后才下发，60 秒会把正在生成工具调用的正常请求掐掉。
 
 等首字的这段预算是可取消的：直连请求在等响应头期间，插件每两秒问一次宿主这个请求是否还有人要；客户端断开或放弃这一轮时，上游连接立即丢掉，日志记 499 `downstream stream closed before the response was delivered`，而不是抱着死连接等满预算。
 

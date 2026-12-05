@@ -345,6 +345,7 @@ func execute(request []byte, stream bool) []byte {
 	var lastStatus int
 	var lastErr string
 	attempts := 0
+	firstByteTimedOut := false
 	// Labeled so a first-byte timeout can leave the credential loop entirely:
 	// it must not retry, and it must not cool the key for an upstream stall.
 attempts:
@@ -383,6 +384,7 @@ attempts:
 					// timeout instead, and leave the credential out of it: a slow
 					// upstream is not a bad key.
 					lastStatus = http.StatusGatewayTimeout
+					firstByteTimedOut = true
 					break attempts
 				}
 			} else {
@@ -443,6 +445,9 @@ attempts:
 	entry.DurationMs = time.Since(started).Milliseconds()
 	entry.Error = lastErr
 	appendRequestLog(entry)
+	if firstByteTimedOut {
+		return requestScopedEnvelope(lastErr, status)
+	}
 	return upstreamErrorEnvelope(lastErr, status)
 }
 
@@ -882,6 +887,22 @@ func upstreamErrorEnvelope(message string, status int) []byte {
 		Message:           message,
 		HTTPStatus:        status,
 		RetryAfterSeconds: retryAfter,
+	}})
+	return raw
+}
+
+// requestScopedEnvelope reports a failure CPA must not retry on our behalf.
+// A first-byte timeout already spent the whole first-token budget; an internal
+// retry spends another one while the caller's own stream-idle watchdog is
+// running out, so the client never sees our 504 and reports its own 300s
+// timeout instead. The request_scoped code also keeps the credential out of
+// cooldown, matching the plugin's own decision not to charge the key for an
+// upstream stall.
+func requestScopedEnvelope(message string, status int) []byte {
+	raw, _ := encodeJSON(envelope{OK: false, Error: &envelopeError{
+		Code:       "request_scoped",
+		Message:    message,
+		HTTPStatus: status,
 	}})
 	return raw
 }

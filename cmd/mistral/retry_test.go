@@ -200,6 +200,15 @@ func TestExecuteDoesNotRetryFirstByteTimeout(t *testing.T) {
 	if env.Error.HTTPStatus != http.StatusGatewayTimeout {
 		t.Fatalf("http_status = %d, want %d", env.Error.HTTPStatus, http.StatusGatewayTimeout)
 	}
+	// request_scoped tells CPA not to retry the request internally and not to
+	// cool the credential. Without it CPA retries after the 20s hint, so the
+	// caller's own 300s idle timeout fires before it ever sees our 504.
+	if env.Error.Code != "request_scoped" {
+		t.Fatalf("code = %q, want request_scoped", env.Error.Code)
+	}
+	if env.Error.RetryAfterSeconds != 0 {
+		t.Fatalf("retry_after_seconds = %d, want 0 for a request-scoped failure", env.Error.RetryAfterSeconds)
+	}
 	if credentialCooling("a") {
 		t.Fatal("an upstream stall must not cool the credential")
 	}
