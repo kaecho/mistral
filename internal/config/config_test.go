@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -263,8 +264,10 @@ func TestStoreAtomicPersistConcurrencyBackupAndMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("config.yaml mode = %o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("config.yaml mode = %o, want 0600", perm)
+		}
 	}
 	if _, err := os.Stat(cfgPath + ".mistral.bak"); err != nil {
 		t.Fatalf("expected .mistral.bak backup: %v", err)
@@ -353,13 +356,13 @@ func TestPathResolverArgsAndEnv(t *testing.T) {
 			return ""
 		},
 	})
-	if got := r.PluginDataDir(); got != "/custom/dir/plugin-data/mistral" {
+	if got := filepath.ToSlash(r.PluginDataDir()); got != "/custom/dir/plugin-data/mistral" {
 		t.Fatalf("PluginDataDir = %q", got)
 	}
-	if got := r.RequestLogPath(); got != "/custom/dir/plugin-data/mistral/requests.jsonl" {
+	if got := filepath.ToSlash(r.RequestLogPath()); got != "/custom/dir/plugin-data/mistral/requests.jsonl" {
 		t.Fatalf("RequestLogPath = %q", got)
 	}
-	if got := r.QuotaCachePath(); got != "/custom/dir/plugin-data/mistral/quota.json" {
+	if got := filepath.ToSlash(r.QuotaCachePath()); got != "/custom/dir/plugin-data/mistral/quota.json" {
 		t.Fatalf("QuotaCachePath = %q", got)
 	}
 }

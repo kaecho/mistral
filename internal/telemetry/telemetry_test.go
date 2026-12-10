@@ -3,6 +3,7 @@ package telemetry
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -30,8 +31,10 @@ func TestStoreFilteringAnalyticsPercentilesAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("requests.jsonl mode = %o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("requests.jsonl mode = %o, want 0600", perm)
+		}
 	}
 
 	// Unfiltered query (includes probe in logs, excludes probe from summary).

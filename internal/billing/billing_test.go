@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -77,8 +78,10 @@ func TestQuotaCacheAtomicPersistenceAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("quota.json missing: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("quota.json mode = %o, want 0600", perm)
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("quota.json mode = %o, want 0600", perm)
+		}
 	}
 
 	// Fresh Manager simulating restart reloads quota.json.
