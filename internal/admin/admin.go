@@ -79,34 +79,35 @@ type ModelView struct {
 
 // PublicState is the complete state payload returned by state and mutating actions.
 type PublicState struct {
-	BaseURL                string                 `json:"base_url"`
-	ConsoleURL             string                 `json:"console_url"`
-	Endpoint               string                 `json:"endpoint"`
-	ChatEndpoint           string                 `json:"chat_endpoint"`
-	RoutingStrategy        string                 `json:"routing_strategy"`
-	LogRetention           int                    `json:"log_retention"`
-	StreamIdleSeconds      int                    `json:"stream_idle_seconds"`
-	FirstByteSeconds       int                    `json:"first_byte_seconds"`
-	FirstByteRetries       int                    `json:"first_byte_retries"`
-	H2PingIntervalSeconds  int                    `json:"h2_ping_interval_seconds"`
-	IdleConnTimeoutSeconds int                    `json:"idle_conn_timeout_seconds"`
-	Failover               bool                   `json:"failover"`
-	IgnoreProxy            bool                   `json:"ignore_proxy"`
-	CooldownSeconds        int                    `json:"cooldown_seconds"`
-	QuotaMonitoring        bool                   `json:"quota_monitoring"`
-	QuotaRefreshSeconds    int                    `json:"quota_refresh_seconds"`
-	VibeBilling            bool                   `json:"vibe_billing"`
-	Credentials            []CredentialView       `json:"credentials"`
-	Models                 []ModelView            `json:"models"`
-	Active                 string                 `json:"active"`
-	ActiveLabel            string                 `json:"active_label"`
-	Configured             bool                   `json:"configured"`
-	Stats                  telemetry.LogSummary   `json:"stats"`
-	Recent                 []telemetry.RequestLog `json:"recent"`
-	Version                string                 `json:"version"`
-	ConfigPath             string                 `json:"config_path"`
-	SchemaVersion          uint32                 `json:"schema_version"`
-	Transport              transport.Diagnostics  `json:"transport"`
+	BaseURL                 string                 `json:"base_url"`
+	ConsoleURL              string                 `json:"console_url"`
+	Endpoint                string                 `json:"endpoint"`
+	ChatEndpoint            string                 `json:"chat_endpoint"`
+	RoutingStrategy         string                 `json:"routing_strategy"`
+	LogRetention            int                    `json:"log_retention"`
+	StreamIdleSeconds       int                    `json:"stream_idle_seconds"`
+	FirstByteSeconds        int                    `json:"first_byte_seconds"`
+	FirstByteRetries        int                    `json:"first_byte_retries"`
+	AffinityRotateOnTimeout bool                   `json:"affinity_rotate_on_timeout"`
+	H2PingIntervalSeconds   int                    `json:"h2_ping_interval_seconds"`
+	IdleConnTimeoutSeconds  int                    `json:"idle_conn_timeout_seconds"`
+	Failover                bool                   `json:"failover"`
+	IgnoreProxy             bool                   `json:"ignore_proxy"`
+	CooldownSeconds         int                    `json:"cooldown_seconds"`
+	QuotaMonitoring         bool                   `json:"quota_monitoring"`
+	QuotaRefreshSeconds     int                    `json:"quota_refresh_seconds"`
+	VibeBilling             bool                   `json:"vibe_billing"`
+	Credentials             []CredentialView       `json:"credentials"`
+	Models                  []ModelView            `json:"models"`
+	Active                  string                 `json:"active"`
+	ActiveLabel             string                 `json:"active_label"`
+	Configured              bool                   `json:"configured"`
+	Stats                   telemetry.LogSummary   `json:"stats"`
+	Recent                  []telemetry.RequestLog `json:"recent"`
+	Version                 string                 `json:"version"`
+	ConfigPath              string                 `json:"config_path"`
+	SchemaVersion           uint32                 `json:"schema_version"`
+	Transport               transport.Diagnostics  `json:"transport"`
 }
 
 // PublicState builds the current PublicState snapshot.
@@ -161,34 +162,35 @@ func (h *Handler) PublicState() PublicState {
 	}
 
 	return PublicState{
-		BaseURL:                current.BaseURL,
-		ConsoleURL:             current.ConsoleURL,
-		Endpoint:               config.NormalizeEndpoint(current.Endpoint),
-		ChatEndpoint:           chatEndpoint,
-		RoutingStrategy:        config.NormalizeRoutingStrategy(current.RoutingStrategy),
-		LogRetention:           current.LogRetention,
-		StreamIdleSeconds:      current.StreamIdleSeconds,
-		FirstByteSeconds:       current.FirstByteSeconds,
-		FirstByteRetries:       current.FirstByteRetries,
-		H2PingIntervalSeconds:  current.H2PingIntervalSeconds,
-		IdleConnTimeoutSeconds: current.IdleConnTimeoutSeconds,
-		Failover:               current.Failover,
-		IgnoreProxy:            current.IgnoreProxy,
-		CooldownSeconds:        current.CooldownSeconds,
-		QuotaMonitoring:        current.QuotaMonitoring,
-		QuotaRefreshSeconds:    current.QuotaRefreshSeconds,
-		VibeBilling:            current.VibeBilling,
-		Credentials:            creds,
-		Models:                 models,
-		Active:                 activeCred.ID,
-		ActiveLabel:            activeCred.Label,
-		Configured:             current.Configured(),
-		Stats:                  telemetry.Summarize(logs),
-		Recent:                 recent,
-		Version:                h.version,
-		ConfigPath:             h.config.Paths().ConfigPath(),
-		SchemaVersion:          schemaVer,
-		Transport:              h.transport.Diagnostics(current),
+		BaseURL:                 current.BaseURL,
+		ConsoleURL:              current.ConsoleURL,
+		Endpoint:                config.NormalizeEndpoint(current.Endpoint),
+		ChatEndpoint:            chatEndpoint,
+		RoutingStrategy:         config.NormalizeRoutingStrategy(current.RoutingStrategy),
+		LogRetention:            current.LogRetention,
+		StreamIdleSeconds:       current.StreamIdleSeconds,
+		FirstByteSeconds:        current.FirstByteSeconds,
+		FirstByteRetries:        current.FirstByteRetries,
+		AffinityRotateOnTimeout: current.AffinityRotateOnTimeout,
+		H2PingIntervalSeconds:   current.H2PingIntervalSeconds,
+		IdleConnTimeoutSeconds:  current.IdleConnTimeoutSeconds,
+		Failover:                current.Failover,
+		IgnoreProxy:             current.IgnoreProxy,
+		CooldownSeconds:         current.CooldownSeconds,
+		QuotaMonitoring:         current.QuotaMonitoring,
+		QuotaRefreshSeconds:     current.QuotaRefreshSeconds,
+		VibeBilling:             current.VibeBilling,
+		Credentials:             creds,
+		Models:                  models,
+		Active:                  activeCred.ID,
+		ActiveLabel:             activeCred.Label,
+		Configured:              current.Configured(),
+		Stats:                   telemetry.Summarize(logs),
+		Recent:                  recent,
+		Version:                 h.version,
+		ConfigPath:              h.config.Paths().ConfigPath(),
+		SchemaVersion:           schemaVer,
+		Transport:               h.transport.Diagnostics(current),
 	}
 }
 
@@ -199,45 +201,46 @@ type modelInput struct {
 }
 
 type adminRequest struct {
-	Action                 string       `json:"action"`
-	ID                     string       `json:"id"`
-	OriginalID             string       `json:"original_id"`
-	Label                  string       `json:"label"`
-	APIKey                 string       `json:"api_key"`
-	Disabled               *bool        `json:"disabled"`
-	Priority               *int         `json:"priority"`
-	UpstreamID             string       `json:"upstream_id"`
-	Reasoning              *string      `json:"reasoning"`
-	BaseURL                *string      `json:"base_url"`
-	ConsoleURL             *string      `json:"console_url"`
-	Endpoint               string       `json:"endpoint"`
-	RoutingStrategy        *string      `json:"routing_strategy"`
-	LogRetention           *int         `json:"log_retention"`
-	StreamIdleSeconds      *int         `json:"stream_idle_seconds"`
-	FirstByteSeconds       *int         `json:"first_byte_seconds"`
-	FirstByteRetries       *int         `json:"first_byte_retries"`
-	H2PingIntervalSeconds  *int         `json:"h2_ping_interval_seconds"`
-	IdleConnTimeoutSeconds *int         `json:"idle_conn_timeout_seconds"`
-	Failover               *bool        `json:"failover"`
-	IgnoreProxy            *bool        `json:"ignore_proxy"`
-	CooldownSeconds        *int         `json:"cooldown_seconds"`
-	QuotaMonitoring        *bool        `json:"quota_monitoring"`
-	QuotaRefresh           *int         `json:"quota_refresh_seconds"`
-	VibeBilling            *bool        `json:"vibe_billing"`
-	Limit                  int          `json:"limit"`
-	StatusClass            string       `json:"status_class"`
-	Credential             string       `json:"credential"`
-	Model                  string       `json:"model"`
-	Billing                string       `json:"billing"`
-	IncludeProbes          *bool        `json:"include_probes"`
-	Query                  string       `json:"query"`
-	CredentialID           string       `json:"credential_id"`
-	Items                  []modelInput `json:"items"`
-	Prompt                 string       `json:"prompt"`
-	SystemPrompt           string       `json:"system_prompt"`
-	MaxTokens              int          `json:"max_tokens"`
-	Probe                  bool         `json:"probe"`
-	Format                 string       `json:"format"`
+	Action                  string       `json:"action"`
+	ID                      string       `json:"id"`
+	OriginalID              string       `json:"original_id"`
+	Label                   string       `json:"label"`
+	APIKey                  string       `json:"api_key"`
+	Disabled                *bool        `json:"disabled"`
+	Priority                *int         `json:"priority"`
+	UpstreamID              string       `json:"upstream_id"`
+	Reasoning               *string      `json:"reasoning"`
+	BaseURL                 *string      `json:"base_url"`
+	ConsoleURL              *string      `json:"console_url"`
+	Endpoint                string       `json:"endpoint"`
+	RoutingStrategy         *string      `json:"routing_strategy"`
+	LogRetention            *int         `json:"log_retention"`
+	StreamIdleSeconds       *int         `json:"stream_idle_seconds"`
+	FirstByteSeconds        *int         `json:"first_byte_seconds"`
+	FirstByteRetries        *int         `json:"first_byte_retries"`
+	AffinityRotateOnTimeout *bool        `json:"affinity_rotate_on_timeout"`
+	H2PingIntervalSeconds   *int         `json:"h2_ping_interval_seconds"`
+	IdleConnTimeoutSeconds  *int         `json:"idle_conn_timeout_seconds"`
+	Failover                *bool        `json:"failover"`
+	IgnoreProxy             *bool        `json:"ignore_proxy"`
+	CooldownSeconds         *int         `json:"cooldown_seconds"`
+	QuotaMonitoring         *bool        `json:"quota_monitoring"`
+	QuotaRefresh            *int         `json:"quota_refresh_seconds"`
+	VibeBilling             *bool        `json:"vibe_billing"`
+	Limit                   int          `json:"limit"`
+	StatusClass             string       `json:"status_class"`
+	Credential              string       `json:"credential"`
+	Model                   string       `json:"model"`
+	Billing                 string       `json:"billing"`
+	IncludeProbes           *bool        `json:"include_probes"`
+	Query                   string       `json:"query"`
+	CredentialID            string       `json:"credential_id"`
+	Items                   []modelInput `json:"items"`
+	Prompt                  string       `json:"prompt"`
+	SystemPrompt            string       `json:"system_prompt"`
+	MaxTokens               int          `json:"max_tokens"`
+	Probe                   bool         `json:"probe"`
+	Format                  string       `json:"format"`
 }
 
 // HandleManagement dispatches CPA's management.handle RPC request.
@@ -507,6 +510,9 @@ func applySettingsPatch(next *config.Settings, req adminRequest) {
 	}
 	if req.FirstByteRetries != nil {
 		next.FirstByteRetries = *req.FirstByteRetries
+	}
+	if req.AffinityRotateOnTimeout != nil {
+		next.AffinityRotateOnTimeout = *req.AffinityRotateOnTimeout
 	}
 	if req.H2PingIntervalSeconds != nil {
 		next.H2PingIntervalSeconds = *req.H2PingIntervalSeconds

@@ -71,6 +71,7 @@ function exportLogsAsCsv(rows: RequestLog[]): string {
     'protocol',
     'reused_conn',
     'affinity_dropped',
+    'affinity_epoch',
     'upstream_request_id',
     'error',
   ];
@@ -604,6 +605,11 @@ export function LogsView() {
                           {item.probe ? <Badge tone="outline">{t('probeTag')}</Badge> : null}
                           {item.affinity_dropped ? (
                             <Badge tone="warn">{t('escapedTag')}</Badge>
+                          ) : null}
+                          {item.affinity_epoch && item.affinity_epoch > 0 ? (
+                            <Badge tone="accent">
+                              {t('affinityEpochTag', { n: item.affinity_epoch })}
+                            </Badge>
                           ) : null}
                         </div>
                       </td>

@@ -99,6 +99,11 @@ func (r *Runtime) Execute(request []byte, stream bool) []byte {
 
 	firstByteBudget := time.Duration(current.FirstByteSeconds) * time.Second
 	allowFirstByteRetry := current.FirstByteRetries > 0 && current.FirstByteSeconds > 0 && current.FirstByteSeconds <= 90
+	baseAffinity := prepared.Cache.Affinity
+	sameKeyAsAffinity := prepared.Cache.Key != "" && baseAffinity != "" &&
+		(prepared.Cache.Key == baseAffinity || cache.AffinityHeaderValue(prepared.Cache.Key) == baseAffinity)
+	rotateAffinity := current.AffinityRotateOnTimeout && baseAffinity != "" && r.AffinityEpochs != nil
+	rotatedPayloads := map[int][]byte{}
 
 	var lastStatus int
 	var lastErr string
@@ -121,8 +126,8 @@ attempts:
 		if stream {
 			baseHeaders["Accept"] = []string{"text/event-stream"}
 		}
-		if prepared.Cache.Affinity != "" {
-			baseHeaders[cache.PromptCacheAffinityHeader] = []string{prepared.Cache.Affinity}
+		if baseAffinity != "" {
+			baseHeaders[cache.PromptCacheAffinityHeader] = []string{baseAffinity}
 		}
 
 		forceFreshConn := false
@@ -140,9 +145,40 @@ attempts:
 			entry.Attempts = attempts
 
 			headers := cloneHeaders(baseHeaders)
-			entry.AffinityDropped = dropAffinity && prepared.Cache.Affinity != ""
-			if entry.AffinityDropped {
-				delete(headers, cache.PromptCacheAffinityHeader)
+			attemptPayload := prepared.Payload
+
+			epoch := 0
+			if rotateAffinity {
+				epoch = r.AffinityEpochs.Epoch(baseAffinity)
+			}
+			entry.AffinityEpoch = epoch
+
+			if rotateAffinity && epoch > 0 {
+				effectiveAffinity := cache.ApplyAffinityEpoch(baseAffinity, epoch)
+				headers[cache.PromptCacheAffinityHeader] = []string{effectiveAffinity}
+				entry.CacheAffinity = cache.ShortHash(effectiveAffinity)
+				if sameKeyAsAffinity {
+					cachedPayload, ok := rotatedPayloads[epoch]
+					if !ok {
+						cachedPayload = cache.ReplacePromptCacheKey(prepared.Payload, effectiveAffinity)
+						rotatedPayloads[epoch] = cachedPayload
+					}
+					attemptPayload = cachedPayload
+					entry.CacheKey = cache.ShortHash(effectiveAffinity)
+					entry.PrefixHash = cache.PayloadPrefixHash(attemptPayload)
+				} else {
+					entry.CacheKey = cache.ShortHash(prepared.Cache.Key)
+					entry.PrefixHash = prepared.PrefixHash
+				}
+				entry.AffinityDropped = dropAffinity
+			} else {
+				entry.CacheAffinity = cache.ShortHash(baseAffinity)
+				entry.CacheKey = cache.ShortHash(prepared.Cache.Key)
+				entry.PrefixHash = prepared.PrefixHash
+				entry.AffinityDropped = dropAffinity && baseAffinity != ""
+				if entry.AffinityDropped {
+					delete(headers, cache.PromptCacheAffinityHeader)
+				}
 			}
 
 			if stream {
@@ -151,7 +187,7 @@ attempts:
 					StreamID:        req.StreamID,
 					URL:             chatURL,
 					Headers:         headers,
-					Payload:         prepared.Payload,
+					Payload:         attemptPayload,
 					Started:         started,
 					Entry:           entry,
 					Direct:          current.IgnoreProxy,
@@ -179,10 +215,15 @@ attempts:
 					break attempts
 				}
 				if errors.Is(err, transport.ErrFirstByteTimeout) {
+					if rotateAffinity {
+						newEpoch := r.AffinityEpochs.Rotate(baseAffinity)
+						r.Transport.RecordAffinityRotation()
+						entry.AffinityEpoch = newEpoch
+					}
 					if allowFirstByteRetry && firstByteRetriesUsed < current.FirstByteRetries && !r.Transport.IsDownstreamDone(req.HostCallbackID) {
 						firstByteRetriesUsed++
 						r.Transport.RecordUpstreamRetry()
-						if prepared.Cache.Affinity != "" {
+						if baseAffinity != "" {
 							r.Transport.RecordAffinityEscape()
 						}
 						r.Transport.ResetPools()
@@ -204,7 +245,7 @@ attempts:
 					Method:          http.MethodPost,
 					URL:             chatURL,
 					Headers:         headers,
-					Body:            prepared.Payload,
+					Body:            attemptPayload,
 					FirstByteBudget: firstByteBudget,
 					H2PingInterval:  current.H2PingIntervalSeconds,
 					IdleConnTimeout: current.IdleConnTimeoutSeconds,
@@ -240,10 +281,15 @@ attempts:
 						break attempts
 					}
 					if errors.Is(err, transport.ErrFirstByteTimeout) {
+						if rotateAffinity {
+							newEpoch := r.AffinityEpochs.Rotate(baseAffinity)
+							r.Transport.RecordAffinityRotation()
+							entry.AffinityEpoch = newEpoch
+						}
 						if allowFirstByteRetry && firstByteRetriesUsed < current.FirstByteRetries && !r.Transport.IsDownstreamDone(req.HostCallbackID) {
 							firstByteRetriesUsed++
 							r.Transport.RecordUpstreamRetry()
-							if prepared.Cache.Affinity != "" {
+							if baseAffinity != "" {
 								r.Transport.RecordAffinityEscape()
 							}
 							r.Transport.ResetPools()

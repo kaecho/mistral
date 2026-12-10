@@ -56,6 +56,7 @@ type Counters struct {
 	ReusedConnTimeouts  int64 `json:"reused_conn_timeouts"`
 	FreshConnTimeouts   int64 `json:"fresh_conn_timeouts"`
 	AffinityEscapes     int64 `json:"affinity_escapes"`
+	AffinityRotations   int64 `json:"affinity_rotations"`
 	PoolResets          int64 `json:"pool_resets"`
 }
 
@@ -68,6 +69,8 @@ type Diagnostics struct {
 	EndpointMode             string   `json:"endpoint_mode"`
 	FirstByteSeconds         int      `json:"first_byte_seconds"`
 	FirstByteRetries         int      `json:"first_byte_retries"`
+	AffinityRotateOnTimeout  bool     `json:"affinity_rotate_on_timeout"`
+	ActiveAffinityRotations  int      `json:"active_affinity_rotations"`
 	StreamIdleSeconds        int      `json:"stream_idle_seconds"`
 	H2PingIntervalSeconds    int      `json:"h2_ping_interval_seconds"`
 	H2PingTimeoutSeconds     int      `json:"h2_ping_timeout_seconds"`
@@ -115,11 +118,12 @@ type poolConfigKey struct {
 // Manager owns hardened Go 1.26 HTTP/2 direct transport pools, host-bridge
 // adapters, downstream cancellation watchers, and diagnostic counters.
 type Manager struct {
-	host          abi.HostCaller
-	schema        *abi.SchemaTracker
-	userAgent     string
-	contextPoller func(callbackID string) (bool, error)
-	pollInterval  time.Duration
+	host                    abi.HostCaller
+	schema                  *abi.SchemaTracker
+	userAgent               string
+	contextPoller           func(callbackID string) (bool, error)
+	pollInterval            time.Duration
+	activeAffinityRotations func() int
 
 	poolMu     sync.Mutex
 	directPool *http.Transport
@@ -139,6 +143,7 @@ type Manager struct {
 	reusedConnTimeouts  atomic.Int64
 	freshConnTimeouts   atomic.Int64
 	affinityEscapes     atomic.Int64
+	affinityRotations   atomic.Int64
 	poolResets          atomic.Int64
 
 	metaMu          sync.Mutex
@@ -149,11 +154,12 @@ type Manager struct {
 
 // Options configures a transport Manager.
 type Options struct {
-	Host          abi.HostCaller
-	Schema        *abi.SchemaTracker
-	Version       string
-	PollInterval  time.Duration
-	ContextPoller func(callbackID string) (bool, error)
+	Host                    abi.HostCaller
+	Schema                  *abi.SchemaTracker
+	Version                 string
+	PollInterval            time.Duration
+	ContextPoller           func(callbackID string) (bool, error)
+	ActiveAffinityRotations func() int
 }
 
 // NewManager creates an isolated transport Manager with zero package globals.
@@ -171,11 +177,12 @@ func NewManager(opts Options) *Manager {
 		schema = &abi.SchemaTracker{}
 	}
 	m := &Manager{
-		host:          opts.Host,
-		schema:        schema,
-		userAgent:     ua,
-		pollInterval:  poll,
-		contextPoller: opts.ContextPoller,
+		host:                    opts.Host,
+		schema:                  schema,
+		userAgent:               ua,
+		pollInterval:            poll,
+		contextPoller:           opts.ContextPoller,
+		activeAffinityRotations: opts.ActiveAffinityRotations,
 	}
 	if m.contextPoller == nil {
 		m.contextPoller = m.defaultHostContextDone
@@ -336,6 +343,9 @@ func (m *Manager) RecordFailover() { m.failovers.Add(1) }
 // RecordAffinityEscape increments the sticky-pod x-affinity escape counter.
 func (m *Manager) RecordAffinityEscape() { m.affinityEscapes.Add(1) }
 
+// RecordAffinityRotation increments the session x-affinity epoch rotation counter.
+func (m *Manager) RecordAffinityRotation() { m.affinityRotations.Add(1) }
+
 // RecordError records the most recent redacted transport error for Diagnostics.
 func (m *Manager) RecordError(message string) {
 	message = abi.TruncateText(message, 400)
@@ -361,6 +371,11 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 	lastErrAt := abi.FormatTime(m.lastErrorAt)
 	m.metaMu.Unlock()
 
+	activeRotations := 0
+	if m.activeAffinityRotations != nil {
+		activeRotations = m.activeAffinityRotations()
+	}
+
 	return Diagnostics{
 		Mode:                     mode,
 		IgnoreProxy:              s.IgnoreProxy,
@@ -368,6 +383,8 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 		EndpointMode:             config.NormalizeEndpoint(s.Endpoint),
 		FirstByteSeconds:         s.FirstByteSeconds,
 		FirstByteRetries:         s.FirstByteRetries,
+		AffinityRotateOnTimeout:  s.AffinityRotateOnTimeout,
+		ActiveAffinityRotations:  activeRotations,
 		StreamIdleSeconds:        s.StreamIdleSeconds,
 		H2PingIntervalSeconds:    s.H2PingIntervalSeconds,
 		H2PingTimeoutSeconds:     DefaultH2PingTimeoutSeconds,
@@ -388,6 +405,7 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 			ReusedConnTimeouts:  m.reusedConnTimeouts.Load(),
 			FreshConnTimeouts:   m.freshConnTimeouts.Load(),
 			AffinityEscapes:     m.affinityEscapes.Load(),
+			AffinityRotations:   m.affinityRotations.Load(),
 			PoolResets:          m.poolResets.Load(),
 		},
 		LastPoolResetAt: lastReset,

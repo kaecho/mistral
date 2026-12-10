@@ -24,6 +24,7 @@ let state = {
   stream_idle_seconds: 300,
   first_byte_seconds: 90,
   first_byte_retries: 1,
+  affinity_rotate_on_timeout: false,
   h2_ping_interval_seconds: 15,
   idle_conn_timeout_seconds: 45,
   failover: true,
@@ -209,6 +210,8 @@ let state = {
     endpoint_mode: 'auto',
     first_byte_seconds: 90,
     first_byte_retries: 1,
+    affinity_rotate_on_timeout: false,
+    active_affinity_rotations: 1,
     stream_idle_seconds: 300,
     h2_ping_interval_seconds: 15,
     h2_ping_timeout_seconds: 10,
@@ -229,6 +232,7 @@ let state = {
       reused_conn_timeouts: 2,
       fresh_conn_timeouts: 1,
       affinity_escapes: 2,
+      affinity_rotations: 2,
       pool_resets: 1,
     },
     last_pool_reset_at: minsAgo(48),
@@ -302,6 +306,7 @@ let logs = [
     remote_addr: '162.159.142.207:443',
     upstream_request_id: '9a8f11b7402a-ICN',
     affinity_dropped: true,
+    affinity_epoch: 1,
   },
   {
     time: minsAgo(6),
@@ -909,6 +914,8 @@ const server = createServer((req, res) => {
             stream_idle_seconds: body.stream_idle_seconds ?? state.stream_idle_seconds,
             first_byte_seconds: body.first_byte_seconds ?? state.first_byte_seconds,
             first_byte_retries: body.first_byte_retries ?? state.first_byte_retries,
+            affinity_rotate_on_timeout:
+              body.affinity_rotate_on_timeout ?? state.affinity_rotate_on_timeout,
             h2_ping_interval_seconds: body.h2_ping_interval_seconds ?? state.h2_ping_interval_seconds,
             idle_conn_timeout_seconds: body.idle_conn_timeout_seconds ?? state.idle_conn_timeout_seconds,
             failover: body.failover ?? state.failover,
@@ -920,6 +927,7 @@ const server = createServer((req, res) => {
           });
           state.transport.first_byte_seconds = state.first_byte_seconds;
           state.transport.first_byte_retries = state.first_byte_retries;
+          state.transport.affinity_rotate_on_timeout = state.affinity_rotate_on_timeout;
           state.transport.stream_idle_seconds = state.stream_idle_seconds;
           state.transport.h2_ping_interval_seconds = state.h2_ping_interval_seconds;
           state.transport.idle_conn_timeout_seconds = state.idle_conn_timeout_seconds;
@@ -932,6 +940,12 @@ const server = createServer((req, res) => {
           const warnings = [];
           if ((body.first_byte_retries ?? state.first_byte_retries) === 1 && (body.first_byte_seconds ?? state.first_byte_seconds) > 90) {
             warnings.push('first_byte_retries only triggers when first_byte_seconds <= 90');
+          }
+          if (
+            (body.affinity_rotate_on_timeout ?? state.affinity_rotate_on_timeout) &&
+            (!(body.ignore_proxy ?? state.ignore_proxy) || (body.first_byte_seconds ?? state.first_byte_seconds) === 0)
+          ) {
+            warnings.push('affinity-rotate-on-timeout only triggers when ignore-proxy is enabled and first-byte-seconds > 0');
           }
           return send(200, { ok: true, valid: true, errors: [], warnings });
         }
@@ -961,6 +975,7 @@ const server = createServer((req, res) => {
                   `      routing-strategy: "${state.routing_strategy}"`,
                   `      first-byte-seconds: ${state.first_byte_seconds}`,
                   `      first-byte-retries: ${state.first_byte_retries}`,
+                  `      affinity-rotate-on-timeout: ${state.affinity_rotate_on_timeout}`,
                   `      h2-ping-interval-seconds: ${state.h2_ping_interval_seconds}`,
                   `      idle-conn-timeout-seconds: ${state.idle_conn_timeout_seconds}`,
                   `      vibe-billing: ${state.vibe_billing}`,

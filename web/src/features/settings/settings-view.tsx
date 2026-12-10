@@ -34,6 +34,7 @@ interface FormDraft {
   stream_idle_seconds: number;
   first_byte_seconds: number;
   first_byte_retries: number;
+  affinity_rotate_on_timeout: boolean;
   h2_ping_interval_seconds: number;
   idle_conn_timeout_seconds: number;
   failover: boolean;
@@ -54,6 +55,7 @@ function stateToDraft(data: PublicState): FormDraft {
     stream_idle_seconds: data.stream_idle_seconds ?? 300,
     first_byte_seconds: data.first_byte_seconds ?? 300,
     first_byte_retries: data.first_byte_retries ?? 0,
+    affinity_rotate_on_timeout: Boolean(data.affinity_rotate_on_timeout),
     h2_ping_interval_seconds: data.h2_ping_interval_seconds ?? 15,
     idle_conn_timeout_seconds: data.idle_conn_timeout_seconds ?? 45,
     failover: Boolean(data.failover),
@@ -79,6 +81,7 @@ function draftToPayload(draft: FormDraft): SettingsUpdatePayload {
     stream_idle_seconds: Number(draft.stream_idle_seconds),
     first_byte_seconds: Number(draft.first_byte_seconds),
     first_byte_retries: Number(draft.first_byte_retries),
+    affinity_rotate_on_timeout: draft.affinity_rotate_on_timeout,
     h2_ping_interval_seconds: Number(draft.h2_ping_interval_seconds),
     idle_conn_timeout_seconds: Number(draft.idle_conn_timeout_seconds),
     failover: draft.failover,
@@ -474,6 +477,34 @@ export function SettingsView() {
                 <p className="text-xs text-[var(--text-muted)] text-pretty">
                   {t('fieldFirstByteRetriesHint')}
                 </p>
+              </div>
+
+              <div className="flex items-start justify-between gap-4 rounded-lg border border-[var(--border-default)] p-3.5 md:col-span-2">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label
+                      htmlFor="set-affinity-rotate"
+                      className="block text-xs font-medium text-[var(--text-primary)] cursor-pointer"
+                    >
+                      {t('fieldAffinityRotate')}
+                    </label>
+                    <Badge tone={draft.affinity_rotate_on_timeout ? 'accent' : 'neutral'}>
+                      {draft.affinity_rotate_on_timeout ? t('enabledText') : t('disabledText')}
+                    </Badge>
+                  </div>
+                  <p
+                    id="set-affinity-rotate-hint"
+                    className="text-xs text-[var(--text-muted)] text-pretty leading-relaxed"
+                  >
+                    {t('fieldAffinityRotateHint')}
+                  </p>
+                </div>
+                <SwitchControl
+                  id="set-affinity-rotate"
+                  checked={draft.affinity_rotate_on_timeout}
+                  onCheckedChange={(v) => updateField('affinity_rotate_on_timeout', v)}
+                  ariaDescribedBy="set-affinity-rotate-hint"
+                />
               </div>
 
               <div className="space-y-1 rounded-lg border border-[var(--border-default)] p-3.5">

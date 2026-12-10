@@ -53,6 +53,7 @@ type RequestLog struct {
 	RemoteAddr        string `json:"remote_addr,omitempty"`
 	UpstreamRequestID string `json:"upstream_request_id,omitempty"`
 	AffinityDropped   bool   `json:"affinity_dropped,omitempty"`
+	AffinityEpoch     int    `json:"affinity_epoch,omitempty"`
 	ReasoningTokens   int64  `json:"reasoning_tokens,omitempty"`
 }
 

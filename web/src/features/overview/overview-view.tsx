@@ -413,6 +413,11 @@ export function OverviewView() {
                           {item.affinity_dropped ? (
                             <Badge tone="warn">{t('escapedTag')}</Badge>
                           ) : null}
+                          {item.affinity_epoch && item.affinity_epoch > 0 ? (
+                            <Badge tone="accent">
+                              {t('affinityEpochTag', { n: item.affinity_epoch })}
+                            </Badge>
+                          ) : null}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--text-secondary)]">
@@ -571,6 +576,10 @@ export function OverviewView() {
                   : t('disabledText')
               }
               mono
+            />
+            <FactRow
+              label={t('diagAffinityRotation')}
+              value={data.affinity_rotate_on_timeout ? t('enabledText') : t('disabledText')}
             />
             <FactRow
               label={t('fieldStreamIdle')}

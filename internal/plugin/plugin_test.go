@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kaecho/mistral/internal/abi"
+	"github.com/kaecho/mistral/internal/cache"
 	"github.com/kaecho/mistral/internal/config"
 	"github.com/kaecho/mistral/internal/transport"
 )
@@ -461,4 +462,294 @@ func TestAuthResponseAnySpacingAndErrNotFound(t *testing.T) {
 		t.Fatal("claimed foreign auth")
 	}
 	_ = errors.New("keep import")
+}
+
+func TestExecuteAffinityEpochRotationOnTimeout(t *testing.T) {
+	t.Parallel()
+
+	extractPromptCacheKey := func(t *testing.T, payload []byte) string {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(payload, &doc); err != nil {
+			t.Fatalf("unmarshal payload: %v", err)
+		}
+		v, _ := doc[cache.PromptCacheKeyField].(string)
+		return v
+	}
+
+	t.Run("default_false_never_rotates_or_mutates_affinity", func(t *testing.T) {
+		t.Parallel()
+		var seen []transport.StreamOptions
+		rt, _ := newTestRuntime(t, Options{
+			StreamFunc: func(opts transport.StreamOptions) (int, transport.TraceInfo, error) {
+				seen = append(seen, opts)
+				if len(seen) == 1 {
+					return 0, transport.TraceInfo{}, transport.FirstByteTimeoutError(60 * time.Second)
+				}
+				if opts.OnLog != nil {
+					opts.Entry.Status = http.StatusOK
+					opts.OnLog(opts.Entry)
+				}
+				return http.StatusOK, transport.TraceInfo{}, nil
+			},
+		})
+		s := config.DefaultSettings()
+		s.IgnoreProxy = true
+		s.FirstByteSeconds = 60
+		s.FirstByteRetries = 0
+		s.Credentials = []config.Credential{{ID: "s1", Label: "S1", APIKey: "mstrl_k1", Priority: 10}}
+		s.Models = []config.ModelAlias{{Client: "m", Upstream: "deepseek-v4-1-flash-1017"}}
+		rt.Config.Set(s)
+
+		req, _ := json.Marshal(map[string]any{
+			"Model":           "m",
+			"SourceFormat":    "openai",
+			"OriginalRequest": []byte(`{"messages":[{"role":"user","content":"hello"}]}`),
+		})
+		_ = rt.HandleMethod("executor.execute_stream", req)
+		raw2 := rt.HandleMethod("executor.execute_stream", req)
+		var env abi.Envelope
+		if err := json.Unmarshal(raw2, &env); err != nil || !env.OK {
+			t.Fatalf("turn 2 failed: %s", raw2)
+		}
+		if len(seen) != 2 {
+			t.Fatalf("calls = %d, want 2", len(seen))
+		}
+		if seen[0].Headers["x-affinity"][0] != seen[1].Headers["x-affinity"][0] {
+			t.Fatalf("affinity rotated when feature disabled: %q -> %q", seen[0].Headers["x-affinity"][0], seen[1].Headers["x-affinity"][0])
+		}
+		if extractPromptCacheKey(t, seen[0].Payload) != extractPromptCacheKey(t, seen[1].Payload) {
+			t.Fatal("prompt_cache_key mutated when feature disabled")
+		}
+		if diag := rt.Transport.Diagnostics(s); diag.Counters.AffinityRotations != 0 || diag.ActiveAffinityRotations != 0 {
+			t.Fatalf("unexpected rotation diagnostics: %#v", diag)
+		}
+		for _, logEntry := range rt.Telemetry.Recent(10) {
+			if logEntry.AffinityEpoch != 0 {
+				t.Fatalf("unexpected non-zero affinity_epoch when disabled: %#v", logEntry)
+			}
+		}
+	})
+
+	t.Run("retries_0_rotates_on_504_so_next_client_retry_and_turns_stick_to_epoch_1", func(t *testing.T) {
+		t.Parallel()
+		var seen []transport.StreamOptions
+		rt, _ := newTestRuntime(t, Options{
+			StreamFunc: func(opts transport.StreamOptions) (int, transport.TraceInfo, error) {
+				seen = append(seen, opts)
+				if len(seen) == 1 {
+					return 0, transport.TraceInfo{}, transport.FirstByteTimeoutError(60 * time.Second)
+				}
+				if opts.OnLog != nil {
+					opts.Entry.Status = http.StatusOK
+					opts.OnLog(opts.Entry)
+				}
+				return http.StatusOK, transport.TraceInfo{}, nil
+			},
+		})
+		s := config.DefaultSettings()
+		s.IgnoreProxy = true
+		s.FirstByteSeconds = 60
+		s.FirstByteRetries = 0
+		s.AffinityRotateOnTimeout = true
+		s.Credentials = []config.Credential{{ID: "s1", Label: "S1", APIKey: "mstrl_k1", Priority: 10}}
+		s.Models = []config.ModelAlias{{Client: "m", Upstream: "deepseek-v4-1-flash-1017"}}
+		rt.Config.Set(s)
+
+		req, _ := json.Marshal(map[string]any{
+			"Model":           "m",
+			"SourceFormat":    "openai",
+			"OriginalRequest": []byte(`{"messages":[{"role":"system","content":"sys"},{"role":"user","content":"turn-1"}]}`),
+		})
+		raw1 := rt.HandleMethod("executor.execute_stream", req)
+		var env1 abi.Envelope
+		if err := json.Unmarshal(raw1, &env1); err != nil || env1.OK || env1.Error.HTTPStatus != http.StatusGatewayTimeout {
+			t.Fatalf("turn 1 = %s, want 504", raw1)
+		}
+
+		// Client retries 2s later and then sends a subsequent turn.
+		raw2 := rt.HandleMethod("executor.execute_stream", req)
+		reqTurn3, _ := json.Marshal(map[string]any{
+			"Model":           "m",
+			"SourceFormat":    "openai",
+			"OriginalRequest": []byte(`{"messages":[{"role":"system","content":"sys"},{"role":"user","content":"turn-1"},{"role":"assistant","content":"ok"},{"role":"user","content":"turn-2"}]}`),
+		})
+		raw3 := rt.HandleMethod("executor.execute_stream", reqTurn3)
+		for idx, raw := range [][]byte{raw2, raw3} {
+			var env abi.Envelope
+			if err := json.Unmarshal(raw, &env); err != nil || !env.OK {
+				t.Fatalf("request %d failed: %s", idx+2, raw)
+			}
+		}
+
+		if len(seen) != 3 {
+			t.Fatalf("calls = %d, want 3", len(seen))
+		}
+		baseAff := seen[0].Headers["x-affinity"][0]
+		wantEpoch1 := cache.ApplyAffinityEpoch(baseAff, 1)
+
+		if seen[1].Headers["x-affinity"][0] != wantEpoch1 {
+			t.Fatalf("turn 2 x-affinity = %q, want %q", seen[1].Headers["x-affinity"][0], wantEpoch1)
+		}
+		if seen[2].Headers["x-affinity"][0] != wantEpoch1 {
+			t.Fatalf("turn 3 x-affinity = %q, want %q", seen[2].Headers["x-affinity"][0], wantEpoch1)
+		}
+		if got := extractPromptCacheKey(t, seen[1].Payload); got != wantEpoch1 {
+			t.Fatalf("turn 2 prompt_cache_key = %q, want %q", got, wantEpoch1)
+		}
+		if got := extractPromptCacheKey(t, seen[2].Payload); got != wantEpoch1 {
+			t.Fatalf("turn 3 prompt_cache_key = %q, want %q", got, wantEpoch1)
+		}
+		if seen[1].Entry.AffinityEpoch != 1 || seen[2].Entry.AffinityEpoch != 1 {
+			t.Fatalf("epochs = %d / %d, want 1 / 1", seen[1].Entry.AffinityEpoch, seen[2].Entry.AffinityEpoch)
+		}
+
+		diag := rt.Transport.Diagnostics(s)
+		if !diag.AffinityRotateOnTimeout || diag.Counters.AffinityRotations != 1 || diag.ActiveAffinityRotations != 1 {
+			t.Fatalf("diagnostics = %#v", diag)
+		}
+		logs := rt.Telemetry.Recent(10)
+		if len(logs) != 3 || logs[0].AffinityEpoch != 1 || logs[1].AffinityEpoch != 1 || logs[2].AffinityEpoch != 1 {
+			t.Fatalf("recent logs affinity_epoch mismatch: %#v", logs)
+		}
+	})
+
+	t.Run("retries_1_immediate_retry_uses_rotated_epoch_1_and_warms_new_pod", func(t *testing.T) {
+		t.Parallel()
+		var seen []transport.StreamOptions
+		rt, _ := newTestRuntime(t, Options{
+			StreamFunc: func(opts transport.StreamOptions) (int, transport.TraceInfo, error) {
+				seen = append(seen, opts)
+				if len(seen) == 1 {
+					return 0, transport.TraceInfo{}, transport.FirstByteTimeoutError(60 * time.Second)
+				}
+				if opts.OnLog != nil {
+					opts.Entry.Status = http.StatusOK
+					opts.OnLog(opts.Entry)
+				}
+				return http.StatusOK, transport.TraceInfo{}, nil
+			},
+		})
+		s := config.DefaultSettings()
+		s.IgnoreProxy = true
+		s.FirstByteSeconds = 60
+		s.FirstByteRetries = 1
+		s.AffinityRotateOnTimeout = true
+		s.Credentials = []config.Credential{{ID: "s1", Label: "S1", APIKey: "mstrl_k1", Priority: 10}}
+		s.Models = []config.ModelAlias{{Client: "m", Upstream: "deepseek-v4-1-flash-1017"}}
+		rt.Config.Set(s)
+
+		req, _ := json.Marshal(map[string]any{
+			"Model":           "m",
+			"SourceFormat":    "openai",
+			"OriginalRequest": []byte(`{"messages":[{"role":"user","content":"warm-me"}]}`),
+		})
+		raw1 := rt.HandleMethod("executor.execute_stream", req)
+		var env1 abi.Envelope
+		if err := json.Unmarshal(raw1, &env1); err != nil || !env1.OK {
+			t.Fatalf("request 1 failed: %s", raw1)
+		}
+		raw2 := rt.HandleMethod("executor.execute_stream", req)
+		var env2 abi.Envelope
+		if err := json.Unmarshal(raw2, &env2); err != nil || !env2.OK {
+			t.Fatalf("request 2 failed: %s", raw2)
+		}
+
+		if len(seen) != 3 {
+			t.Fatalf("calls = %d, want 3 (2 on req1 + 1 on req2)", len(seen))
+		}
+		baseAff := seen[0].Headers["x-affinity"][0]
+		wantEpoch1 := cache.ApplyAffinityEpoch(baseAff, 1)
+
+		// Immediate retry (seen[1]) uses rotated epoch 1 instead of dropping x-affinity completely.
+		if !seen[1].ForceFreshConn {
+			t.Fatal("retry must force fresh connection")
+		}
+		if got := seen[1].Headers["x-affinity"]; len(got) != 1 || got[0] != wantEpoch1 {
+			t.Fatalf("retry x-affinity = %v, want [%q]", got, wantEpoch1)
+		}
+		if got := extractPromptCacheKey(t, seen[1].Payload); got != wantEpoch1 {
+			t.Fatalf("retry prompt_cache_key = %q, want %q", got, wantEpoch1)
+		}
+		if seen[1].Entry.AffinityEpoch != 1 || !seen[1].Entry.AffinityDropped {
+			t.Fatalf("retry entry = epoch:%d dropped:%v, want 1, true", seen[1].Entry.AffinityEpoch, seen[1].Entry.AffinityDropped)
+		}
+
+		// Subsequent turn (seen[2]) sticks to that exact warm pod.
+		if got := seen[2].Headers["x-affinity"]; len(got) != 1 || got[0] != wantEpoch1 {
+			t.Fatalf("turn 2 x-affinity = %v, want [%q]", got, wantEpoch1)
+		}
+		if got := extractPromptCacheKey(t, seen[2].Payload); got != wantEpoch1 {
+			t.Fatalf("turn 2 prompt_cache_key = %q, want %q", got, wantEpoch1)
+		}
+		if seen[2].Entry.AffinityEpoch != 1 || seen[2].Entry.AffinityDropped {
+			t.Fatalf("turn 2 entry = epoch:%d dropped:%v, want 1, false", seen[2].Entry.AffinityEpoch, seen[2].Entry.AffinityDropped)
+		}
+
+		diag := rt.Transport.Diagnostics(s)
+		if diag.Counters.AffinityRotations != 1 || diag.Counters.AffinityEscapes != 1 || diag.ActiveAffinityRotations != 1 {
+			t.Fatalf("diagnostics = %#v", diag)
+		}
+	})
+
+	t.Run("nonstream_timeout_rotates_and_preserves_distinct_root_key", func(t *testing.T) {
+		t.Parallel()
+		var seen []transport.DoOptions
+		rt, _ := newTestRuntime(t, Options{
+			DoFunc: func(_ context.Context, opts transport.DoOptions) (transport.HTTPResult, error) {
+				seen = append(seen, opts)
+				if len(seen) == 1 {
+					return transport.HTTPResult{Transport: "direct"}, transport.FirstByteTimeoutError(60 * time.Second)
+				}
+				return transport.HTTPResult{
+					StatusCode: http.StatusOK,
+					Body:       []byte(`{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":10,"completion_tokens":2}}`),
+					Transport:  "direct",
+				}, nil
+			},
+		})
+		s := config.DefaultSettings()
+		s.IgnoreProxy = true
+		s.FirstByteSeconds = 60
+		s.FirstByteRetries = 0
+		s.AffinityRotateOnTimeout = true
+		s.Credentials = []config.Credential{{ID: "s1", Label: "S1", APIKey: "mstrl_k1", Priority: 10}}
+		s.Models = []config.ModelAlias{{Client: "m", Upstream: "deepseek-v4-1-flash-1017"}}
+		rt.Config.Set(s)
+
+		// Separate root_session_id (for x-affinity) vs content-root prompt_cache_key.
+		req, _ := json.Marshal(map[string]any{
+			"Model":           "m",
+			"SourceFormat":    "openai",
+			"Metadata":        map[string]any{"root_session_id": "root-sess-42"},
+			"OriginalRequest": []byte(`{"messages":[{"role":"user","content":"non-stream test"}]}`),
+		})
+		raw1 := rt.HandleMethod("executor.execute", req)
+		var env1 abi.Envelope
+		if err := json.Unmarshal(raw1, &env1); err != nil || env1.OK || env1.Error.HTTPStatus != http.StatusGatewayTimeout {
+			t.Fatalf("req 1 = %s, want 504", raw1)
+		}
+		raw2 := rt.HandleMethod("executor.execute", req)
+		var env2 abi.Envelope
+		if err := json.Unmarshal(raw2, &env2); err != nil || !env2.OK {
+			t.Fatalf("req 2 = %s, want ok", raw2)
+		}
+		if len(seen) != 2 {
+			t.Fatalf("calls = %d, want 2", len(seen))
+		}
+		wantAff := cache.ApplyAffinityEpoch("root-sess-42", 1)
+		if seen[0].Headers["x-affinity"][0] != "root-sess-42" || seen[1].Headers["x-affinity"][0] != wantAff {
+			t.Fatalf("affinities = %q -> %q, want root-sess-42 -> %q", seen[0].Headers["x-affinity"][0], seen[1].Headers["x-affinity"][0], wantAff)
+		}
+		// Distinct content-root prompt_cache_key must NOT be clobbered by session affinity key.
+		if extractPromptCacheKey(t, seen[0].Body) != extractPromptCacheKey(t, seen[1].Body) {
+			t.Fatalf("distinct prompt_cache_key was clobbered on session affinity rotation")
+		}
+
+		// Shutdown clears in-memory epoch store.
+		rt.Shutdown()
+		if got := rt.AffinityEpochs.ActiveCount(); got != 0 {
+			t.Fatalf("ActiveCount after Shutdown = %d, want 0", got)
+		}
+	})
 }

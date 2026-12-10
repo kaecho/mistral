@@ -117,6 +117,27 @@ models:
 		if got.H2PingIntervalSeconds != DefaultH2PingIntervalSeconds || got.IdleConnTimeoutSeconds != DefaultIdleConnTimeoutSeconds {
 			t.Fatalf("transport defaults lost: h2=%d idleConn=%d", got.H2PingIntervalSeconds, got.IdleConnTimeoutSeconds)
 		}
+		if got.AffinityRotateOnTimeout {
+			t.Fatal("affinity-rotate-on-timeout must default to false when omitted")
+		}
+	})
+
+	t.Run("affinity_rotate_on_timeout_parsing", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			yaml string
+			want bool
+		}{
+			{yaml: "enabled: true\n", want: false},
+			{yaml: "enabled: true\naffinity-rotate-on-timeout: true # rotate on 504\n", want: true},
+			{yaml: "enabled: true\naffinity_rotate_on_timeout: true\n", want: true},
+			{yaml: "enabled: true\naffinity-rotate-on-timeout: false\n", want: false},
+		} {
+			got := ParseSettings([]byte(tc.yaml))
+			if got.AffinityRotateOnTimeout != tc.want {
+				t.Fatalf("ParseSettings(%q).AffinityRotateOnTimeout = %v, want %v", tc.yaml, got.AffinityRotateOnTimeout, tc.want)
+			}
+		}
 	})
 }
 
@@ -165,6 +186,7 @@ credential-concurrency:
 	next := DefaultSettings()
 	next.RoutingStrategy = RoutingRoundRobin
 	next.FirstByteRetries = 1
+	next.AffinityRotateOnTimeout = true
 	next.H2PingIntervalSeconds = 20
 	next.IdleConnTimeoutSeconds = 30
 	next.Credentials = []Credential{{
@@ -195,6 +217,7 @@ credential-concurrency:
 				"other:",
 				"routing-strategy:",
 				"first-byte-retries: 1",
+				"affinity-rotate-on-timeout: true",
 				"h2-ping-interval-seconds: 20",
 				"idle-conn-timeout-seconds: 30",
 			} {
@@ -208,7 +231,7 @@ credential-concurrency:
 			if len(reparsed.Credentials) != 1 || reparsed.Credentials[0].Label != `C:\keys\ "prod"` || reparsed.Credentials[0].APIKey != "mstrl_new_key" {
 				t.Fatalf("reparsed credentials = %#v", reparsed.Credentials)
 			}
-			if reparsed.RoutingStrategy != RoutingRoundRobin || reparsed.FirstByteRetries != 1 {
+			if reparsed.RoutingStrategy != RoutingRoundRobin || reparsed.FirstByteRetries != 1 || !reparsed.AffinityRotateOnTimeout {
 				t.Fatalf("reparsed settings = %#v", reparsed)
 			}
 		})
@@ -311,6 +334,7 @@ func TestValidateAndRedactedExport(t *testing.T) {
 
 	s.FirstByteRetries = 1
 	s.FirstByteSeconds = 120
+	s.AffinityRotateOnTimeout = true
 	s.Credentials = []Credential{{ID: "s1", Label: "Prod", APIKey: "mstrl_super_secret_9876"}}
 	res := Validate(s)
 	if !res.Valid {
@@ -318,6 +342,15 @@ func TestValidateAndRedactedExport(t *testing.T) {
 	}
 	if len(res.Warnings) == 0 {
 		t.Fatal("expected warning when first_byte_retries=1 with first_byte_seconds=120")
+	}
+	foundRotateWarn := false
+	for _, w := range res.Warnings {
+		if strings.Contains(w, "affinity-rotate-on-timeout") {
+			foundRotateWarn = true
+		}
+	}
+	if !foundRotateWarn {
+		t.Fatalf("expected affinity-rotate-on-timeout warning when ignore-proxy=false, got: %v", res.Warnings)
 	}
 
 	for _, format := range []string{"yaml", "json"} {
@@ -331,10 +364,16 @@ func TestValidateAndRedactedExport(t *testing.T) {
 		if !strings.Contains(exp.Content, "****9876") {
 			t.Fatalf("Export(%s) missing masked key:\n%s", format, exp.Content)
 		}
+		if format == "yaml" && !strings.Contains(exp.Content, "affinity-rotate-on-timeout: true") {
+			t.Fatalf("Export(yaml) missing affinity-rotate-on-timeout:\n%s", exp.Content)
+		}
 		if format == "json" {
 			var parsed map[string]any
 			if err := json.Unmarshal([]byte(exp.Content), &parsed); err != nil {
 				t.Fatalf("Export(json) invalid JSON: %v", err)
+			}
+			if parsed["affinity_rotate_on_timeout"] != true {
+				t.Fatalf("Export(json) affinity_rotate_on_timeout = %v, want true", parsed["affinity_rotate_on_timeout"])
 			}
 		}
 	}

@@ -14,12 +14,12 @@ All notable changes to the Mistral CLIProxyAPI plugin are documented in this fil
 
 ### Transport, HTTP/2 & Streaming Reliability
 - Hardened direct `*http.Transport` pools with Go 1.26 stdlib `http.HTTP2Config` (`SendPingTimeout` via `h2-ping-interval-seconds` default `15s`, `PingTimeout: 10s`, `WriteByteTimeout: 30s`, and `CountError` telemetry), tightened TCP keepalive (`Idle: 15s, Interval: 5s, Count: 3`), and Linux `TCP_USER_TIMEOUT` (`25000ms`) via build-tagged `dialer_linux.go`.
-- Added configurable `idle-conn-timeout-seconds` (default `45`, `0..600`), `h2-ping-interval-seconds` (default `15`, `0..300`), and opt-in bounded `first-byte-retries` (default `0`, `0..1`).
-- Added fresh-connection + sticky-pod `x-affinity` escape on opt-in first-byte retry when `first-byte-seconds <= 90` and downstream is alive; exhausted attempts still return `request_scoped` `504` with zero credential cooldown.
+- Added configurable `idle-conn-timeout-seconds` (default `45`, `0..600`), `h2-ping-interval-seconds` (default `15`, `0..300`), opt-in bounded `first-byte-retries` (default `0`, `0..1`), and opt-in `affinity-rotate-on-timeout` (default `false`).
+- Added fresh-connection + sticky-pod `x-affinity` escape on opt-in first-byte retry when `first-byte-seconds <= 90` and downstream is alive; when `affinity-rotate-on-timeout: true`, first-byte timeouts (stream or non-stream) increment a bounded in-memory per-session epoch (`cache.AffinityEpochStore`, 30m TTL, max 1024 sessions) to deterministically rotate `x-affinity` (and matching `prompt_cache_key`) onto a healthy pod across immediate retries and subsequent turns at the cost of a single ~2–4s cold KV-cache prefill. Exhausted attempts still return `request_scoped` `504` with zero credential cooldown.
 - Applied hardened transport, `first-byte-seconds` header budget, and `watchDownstream` cancellation to non-stream direct requests as well as streaming requests.
 - Fixed native-endpoint `delta.content` (`[]any` thinking/text blocks) output detection and ensured SSE keep-alive comments never reset the stream idle timer.
 - Unified direct and host-bridge streaming semantics: removed the fixed 50ms sleep, supported both LF (`\n\n`) and CRLF (`\r\n\r\n`) SSE framing, normalized downstream disconnects to `499` and idle cutoffs to `504`, and applied API-key secret redaction across all error paths.
-- Attached `httptrace.ClientTrace` to direct requests to record `reused_conn`, `conn_idle_ms`, `dial_ms`, `wrote_request_ms`, `remote_addr`, `protocol`, `upstream_request_id`, and `affinity_dropped`.
+- Attached `httptrace.ClientTrace` to direct requests to record `reused_conn`, `conn_idle_ms`, `dial_ms`, `wrote_request_ms`, `remote_addr`, `protocol`, `upstream_request_id`, `affinity_dropped`, and `affinity_epoch`.
 
 ### Protocol, Routing & Billing Fixes
 - Fixed production `400 thinking: Extra inputs are not permitted` errors by translating and stripping top-level `"thinking"` on both OpenAI-compatible and native Mistral endpoints.

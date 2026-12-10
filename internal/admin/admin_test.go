@@ -112,4 +112,47 @@ func TestAdminBatchModelsLogsClearAndDelete(t *testing.T) {
 	if st, out := call(map[string]any{"action": "put-settings", "failover": false}); st != 200 || out["base_url"] != config.DefaultBaseURL || out["log_retention"] != float64(config.DefaultLogRetention) {
 		t.Fatalf("partial put-settings clobbered omitted fields: %d %#v", st, out)
 	}
+
+	// affinity_rotate_on_timeout defaults to false, supports dry-run validate-config, and persists via put-settings.
+	st, stateOut := call(map[string]any{"action": "state"})
+	if st != 200 || stateOut["affinity_rotate_on_timeout"] != false {
+		t.Fatalf("initial state affinity_rotate_on_timeout = %v, want false", stateOut["affinity_rotate_on_timeout"])
+	}
+	st, valRotate := call(map[string]any{
+		"action":                     "validate-config",
+		"affinity_rotate_on_timeout": true,
+		"ignore_proxy":               false,
+	})
+	if st != 200 || valRotate["valid"] != true {
+		t.Fatalf("validate-config affinity_rotate_on_timeout = %d %#v", st, valRotate)
+	}
+	if cfgStore.Get().AffinityRotateOnTimeout {
+		t.Fatal("validate-config must not mutate persisted AffinityRotateOnTimeout")
+	}
+	st, enabledOut := call(map[string]any{
+		"action":                     "put-settings",
+		"ignore_proxy":               true,
+		"affinity_rotate_on_timeout": true,
+	})
+	if st != 200 || enabledOut["affinity_rotate_on_timeout"] != true {
+		t.Fatalf("put-settings enable affinity_rotate_on_timeout = %d %#v", st, enabledOut)
+	}
+	trMap := enabledOut["transport"].(map[string]any)
+	if trMap["affinity_rotate_on_timeout"] != true || trMap["active_affinity_rotations"] != float64(0) {
+		t.Fatalf("transport diagnostics = %#v", trMap)
+	}
+	countersMap := trMap["counters"].(map[string]any)
+	if countersMap["affinity_rotations"] != float64(0) {
+		t.Fatalf("counters = %#v", countersMap)
+	}
+	// Partial patch omitting affinity_rotate_on_timeout must preserve true.
+	st, preservedOut := call(map[string]any{"action": "put-settings", "failover": true})
+	if st != 200 || preservedOut["affinity_rotate_on_timeout"] != true {
+		t.Fatalf("partial patch clobbered affinity_rotate_on_timeout: %d %#v", st, preservedOut)
+	}
+	// Explicitly toggle back to false.
+	st, disabledOut := call(map[string]any{"action": "put-settings", "affinity_rotate_on_timeout": false})
+	if st != 200 || disabledOut["affinity_rotate_on_timeout"] != false {
+		t.Fatalf("put-settings disable affinity_rotate_on_timeout = %d %#v", st, disabledOut)
+	}
 }

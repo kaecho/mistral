@@ -113,6 +113,9 @@ export function LogInspectorDrawer() {
               </Badge>
             ) : null}
             {entry.affinity_dropped ? <Badge tone="warn">{t('escapedTag')}</Badge> : null}
+            {entry.affinity_epoch && entry.affinity_epoch > 0 ? (
+              <Badge tone="accent">{t('affinityEpochTag', { n: entry.affinity_epoch })}</Badge>
+            ) : null}
           </div>
 
           {entry.error ? (
@@ -315,6 +318,15 @@ export function LogInspectorDrawer() {
               <DetailRow
                 label={t('fieldAffinityDropped')}
                 value={entry.affinity_dropped ? t('yes') : t('no')}
+              />
+              <DetailRow
+                label={t('fieldAffinityEpoch')}
+                value={
+                  entry.affinity_epoch && entry.affinity_epoch > 0
+                    ? t('affinityEpochTag', { n: entry.affinity_epoch })
+                    : t('affinityEpochBase')
+                }
+                mono
               />
             </dl>
           </section>

@@ -10,6 +10,7 @@ import (
 	"github.com/kaecho/mistral/internal/abi"
 	"github.com/kaecho/mistral/internal/admin"
 	"github.com/kaecho/mistral/internal/billing"
+	"github.com/kaecho/mistral/internal/cache"
 	"github.com/kaecho/mistral/internal/config"
 	"github.com/kaecho/mistral/internal/probe"
 	"github.com/kaecho/mistral/internal/routing"
@@ -26,6 +27,7 @@ type Options struct {
 	ContextPoller        func(callbackID string) (bool, error)
 	DisableQuotaMonitor  bool
 	UpstreamRetryBackoff *time.Duration
+	AffinityEpochs       *cache.AffinityEpochStore
 	DoFunc               func(ctx context.Context, opts transport.DoOptions) (transport.HTTPResult, error)
 	StreamFunc           func(opts transport.StreamOptions) (int, transport.TraceInfo, error)
 }
@@ -37,14 +39,15 @@ type Runtime struct {
 	disableQuotaMonitor bool
 	retryBackoff        time.Duration
 
-	Schema    *abi.SchemaTracker
-	Config    *config.Store
-	Routing   *routing.Tracker
-	Transport *transport.Manager
-	Billing   *billing.Manager
-	Telemetry *telemetry.Store
-	Probe     *probe.Runner
-	Admin     *admin.Handler
+	Schema         *abi.SchemaTracker
+	Config         *config.Store
+	Routing        *routing.Tracker
+	AffinityEpochs *cache.AffinityEpochStore
+	Transport      *transport.Manager
+	Billing        *billing.Manager
+	Telemetry      *telemetry.Store
+	Probe          *probe.Runner
+	Admin          *admin.Handler
 
 	doFunc     func(ctx context.Context, opts transport.DoOptions) (transport.HTTPResult, error)
 	streamFunc func(opts transport.StreamOptions) (int, transport.TraceInfo, error)
@@ -65,12 +68,17 @@ func NewRuntime(opts Options) *Runtime {
 	cfgStore := config.NewStore(paths)
 	schema := &abi.SchemaTracker{}
 	rt := routing.NewTracker()
+	affinityEpochs := opts.AffinityEpochs
+	if affinityEpochs == nil {
+		affinityEpochs = cache.NewAffinityEpochStore()
+	}
 	tr := transport.NewManager(transport.Options{
-		Host:          opts.Host,
-		Schema:        schema,
-		Version:       ver,
-		PollInterval:  opts.ContextPollInterval,
-		ContextPoller: opts.ContextPoller,
+		Host:                    opts.Host,
+		Schema:                  schema,
+		Version:                 ver,
+		PollInterval:            opts.ContextPollInterval,
+		ContextPoller:           opts.ContextPoller,
+		ActiveAffinityRotations: affinityEpochs.ActiveCount,
 	})
 	tel := telemetry.NewStore(paths.RequestLogPath, func() int {
 		return cfgStore.Get().LogRetention
@@ -123,6 +131,7 @@ func NewRuntime(opts Options) *Runtime {
 		Schema:              schema,
 		Config:              cfgStore,
 		Routing:             rt,
+		AffinityEpochs:      affinityEpochs,
 		Transport:           tr,
 		Billing:             bill,
 		Telemetry:           tel,
@@ -144,6 +153,9 @@ func (r *Runtime) Shutdown() {
 	}
 	if r.Transport != nil {
 		r.Transport.Shutdown()
+	}
+	if r.AffinityEpochs != nil {
+		r.AffinityEpochs.Reset()
 	}
 }
 
@@ -250,7 +262,8 @@ func (r *Runtime) RegistrationJSON() []byte {
 				{"Name": "log-retention", "Type": "number", "Description": "Number of request log entries to keep (10 to 5000)."},
 				{"Name": "stream-idle-seconds", "Type": "number", "Description": "Cancel a stream after this many seconds without model output. 0 disables it. Default 300."},
 				{"Name": "first-byte-seconds", "Type": "number", "Description": "Direct-mode response-header budget in seconds (0 to 900). 0 disables it. Default 300."},
-				{"Name": "first-byte-retries", "Type": "number", "Description": "Opt-in retry count (0 or 1) on first-byte timeout when first-byte-seconds <= 90, using a fresh connection and dropping sticky x-affinity."},
+				{"Name": "first-byte-retries", "Type": "number", "Description": "Opt-in retry count (0 or 1) on first-byte timeout when first-byte-seconds <= 90, using a fresh connection and escaping sticky x-affinity."},
+				{"Name": "affinity-rotate-on-timeout", "Type": "bool", "Description": "Opt-in session-level x-affinity epoch rotation on first-byte timeout (30m in-memory TTL). Default false."},
 				{"Name": "h2-ping-interval-seconds", "Type": "number", "Description": "HTTP/2 PING health-check interval on direct connections (0 to 300). 0 disables it. Default 15."},
 				{"Name": "idle-conn-timeout-seconds", "Type": "number", "Description": "Idle HTTP connection pool timeout on direct connections (0 to 600). Default 45."},
 				{"Name": "failover", "Type": "bool", "Description": "Try the next credential when the upstream rejects the current one."},

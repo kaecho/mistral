@@ -19,7 +19,7 @@ cmd/mistral/
 internal/
   abi/                  JSON ABI envelopes, schema clamping (min(host, 11)), HostCaller interface, redaction/truncation
   config/               Settings model, yaml.v3 AST parse/render/replace, atomic persist + .mistral.bak, PathResolver, validation, redacted export
-  cache/                prompt_cache_key + x-affinity routing, content-root & prefix hashing
+  cache/                prompt_cache_key + x-affinity routing, bounded in-memory AffinityEpochStore (30m TTL, 1024 cap), content-root & prefix hashing
   protocol/             Single-pass JSON pipeline (decode -> convert -> sanitize -> forceEffort -> vibeBilling -> promptCache -> encode), LF+CRLF SSE framing, thinking block rewriting
   routing/              Credential health, exponential cooldown, priority & round-robin tier scheduling, 402/fault classification
   billing/              Vibe/API quota parser, dynamic Applicable resolution, lock-free atomic quota.json cache, cancellable background monitor, CPA quota_provider adapter
@@ -52,7 +52,7 @@ flowchart LR
 
 Mistral's edge (Cloudflare → Kong → inference pods) exhibits two distinct timeout modes:
 1. **Silently dropped TCP/HTTP/2 sockets**: Caught within ≤25s by Go 1.26 `HTTP2Config.SendPingTimeout` (default `15s`) + `PingTimeout` (`10s`) + `WriteByteTimeout` (`30s`) + Linux `TCP_USER_TIMEOUT` (`25000ms`), turning blackholed wires into immediate transport errors that retry cleanly on a fresh connection.
-2. **Per-request upstream queue stalls on a sticky `x-affinity` pod**: Bounded by `first-byte-seconds`. With opt-in `first-byte-retries: 1` (active when `1 <= first-byte-seconds <= 90` and downstream is still alive), the plugin performs one bounded retry on a freshly dialed connection with `x-affinity` omitted so Kong routes away from the congested pod. If exhausted, the plugin returns `request_scoped` `504` with zero credential cooldown.
+2. **Per-request upstream queue stalls on a sticky `x-affinity` pod**: Bounded by `first-byte-seconds`. With opt-in `first-byte-retries: 1` (active when `1 <= first-byte-seconds <= 90` and downstream is still alive), the plugin performs one bounded retry on a freshly dialed connection with `x-affinity` omitted so Kong routes away from the congested pod. With opt-in `affinity-rotate-on-timeout: true` (default `false`), any `ErrFirstByteTimeout` (stream or non-stream, whether `first-byte-retries` is `0` or `1`) increments an in-memory per-session epoch in `cache.AffinityEpochStore` (30m sliding TTL, bounded to 1024 entries, cleared on `Shutdown()`). Active epochs deterministically derive a rotated `x-affinity` token (`mstrl-<hash>-e<epoch>`) and update matching `prompt_cache_key` payloads so immediate retries and subsequent turns migrate onto a healthy pod and regain warm KV cache hits after a single ~2–4s cold prefill. If exhausted, the plugin returns `request_scoped` `504` with zero credential cooldown.
 
 ## Persistence & Security Invariants
 

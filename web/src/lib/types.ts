@@ -115,6 +115,7 @@ export interface RequestLog {
   remote_addr?: string;
   upstream_request_id?: string;
   affinity_dropped?: boolean;
+  affinity_epoch?: number;
 }
 
 export interface StatusCounts {
@@ -178,6 +179,7 @@ export interface TransportCounters {
   reused_conn_timeouts: number;
   fresh_conn_timeouts: number;
   affinity_escapes: number;
+  affinity_rotations?: number;
   pool_resets: number;
 }
 
@@ -188,6 +190,8 @@ export interface TransportDiagnostics {
   endpoint_mode: EndpointMode | string;
   first_byte_seconds: number;
   first_byte_retries: number;
+  affinity_rotate_on_timeout?: boolean;
+  active_affinity_rotations?: number;
   stream_idle_seconds: number;
   h2_ping_interval_seconds: number;
   h2_ping_timeout_seconds: number;
@@ -213,6 +217,7 @@ export interface PublicState {
   stream_idle_seconds: number;
   first_byte_seconds: number;
   first_byte_retries?: number;
+  affinity_rotate_on_timeout?: boolean;
   h2_ping_interval_seconds?: number;
   idle_conn_timeout_seconds?: number;
   failover: boolean;
@@ -352,6 +357,7 @@ export interface SettingsUpdatePayload {
   stream_idle_seconds?: number;
   first_byte_seconds?: number;
   first_byte_retries?: number;
+  affinity_rotate_on_timeout?: boolean;
   h2_ping_interval_seconds?: number;
   idle_conn_timeout_seconds?: number;
   failover?: boolean;
