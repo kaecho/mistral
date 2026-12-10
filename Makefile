@@ -2,7 +2,14 @@ SHELL := /usr/bin/env bash
 .PHONY: ui build test test-race lint vet verify docker-build clean
 
 DIST_DIR := dist
-LIB_EXT := $(shell case "$$(uname -s)" in Darwin) echo dylib;; MINGW*|MSYS*|CYGWIN*) echo dll;; *) echo so;; esac)
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+LIB_EXT := dylib
+else ifneq (,$(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S))$(findstring CYGWIN,$(UNAME_S)))
+LIB_EXT := dll
+else
+LIB_EXT := so
+endif
 LIB_OUT := $(DIST_DIR)/mistral.$(LIB_EXT)
 
 ui:
