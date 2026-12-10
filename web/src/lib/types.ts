@@ -114,8 +114,7 @@ export interface RequestLog {
   wrote_request_ms?: number;
   remote_addr?: string;
   upstream_request_id?: string;
-  affinity_dropped?: boolean;
-  affinity_epoch?: number;
+  retry_reasons?: string[];
 }
 
 export interface StatusCounts {
@@ -170,6 +169,7 @@ export interface TransportCounters {
   requests_total: number;
   direct_streams_opened: number;
   first_byte_timeouts: number;
+  first_byte_retries: number;
   idle_cutoffs: number;
   downstream_cancels: number;
   upstream_retries: number;
@@ -178,8 +178,6 @@ export interface TransportCounters {
   h2_ping_failures: number;
   reused_conn_timeouts: number;
   fresh_conn_timeouts: number;
-  affinity_escapes: number;
-  affinity_rotations?: number;
   pool_resets: number;
 }
 
@@ -190,8 +188,6 @@ export interface TransportDiagnostics {
   endpoint_mode: EndpointMode | string;
   first_byte_seconds: number;
   first_byte_retries: number;
-  affinity_rotate_on_timeout?: boolean;
-  active_affinity_rotations?: number;
   stream_idle_seconds: number;
   h2_ping_interval_seconds: number;
   h2_ping_timeout_seconds: number;
@@ -217,7 +213,6 @@ export interface PublicState {
   stream_idle_seconds: number;
   first_byte_seconds: number;
   first_byte_retries?: number;
-  affinity_rotate_on_timeout?: boolean;
   h2_ping_interval_seconds?: number;
   idle_conn_timeout_seconds?: number;
   failover: boolean;
@@ -357,7 +352,6 @@ export interface SettingsUpdatePayload {
   stream_idle_seconds?: number;
   first_byte_seconds?: number;
   first_byte_retries?: number;
-  affinity_rotate_on_timeout?: boolean;
   h2_ping_interval_seconds?: number;
   idle_conn_timeout_seconds?: number;
   failover?: boolean;

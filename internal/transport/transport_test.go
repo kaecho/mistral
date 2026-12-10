@@ -47,10 +47,16 @@ func TestBuildDirectTransportConfiguresHTTP2PingsAndCounters(t *testing.T) {
 		t.Fatalf("H2 counters = %#v", diag.Counters)
 	}
 
+	mgr.RecordFirstByteRetry()
+	mgr.RecordFirstByteRetry()
+	mgr.RecordUpstreamRetry()
 	mgr.ResetPools()
 	diag2 := mgr.Diagnostics(config.DefaultSettings())
 	if diag2.Counters.PoolResets != 1 || diag2.LastPoolResetAt == "" {
 		t.Fatalf("pool reset diagnostics = %#v", diag2)
+	}
+	if diag2.Counters.FirstByteRetries != 2 || diag2.Counters.UpstreamRetries != 1 {
+		t.Fatalf("retry counters = %#v, want first_byte_retries=2 upstream_retries=1", diag2.Counters)
 	}
 }
 

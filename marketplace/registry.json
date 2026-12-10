@@ -6,7 +6,7 @@
       "name": "Mistral",
       "description": "CPA 插件。把 Mistral API 接到 OpenAI、Claude、Responses 和 Gemini 客户端，支持多凭据优先级/轮询调度与 402/故障自动切换、HTTP/2 保活与首字超时自愈诊断、额度监控与自动停用/恢复、上游模型发现、交互式模型操场、服务端日志检索与分析。",
       "author": "kaecho",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "repository": "https://github.com/kaecho/mistral",
       "homepage": "https://github.com/kaecho/mistral",
       "license": "MIT",

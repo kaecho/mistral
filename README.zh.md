@@ -18,7 +18,7 @@
 - 单遍 JSON 流水线接收 OpenAI Chat Completions、Responses、Claude、Gemini 四种协议，转换为 Mistral chat completions（默认走 `/openai/v1` 兼容端点，完整支持工具调用、`tool_choice`、多模态图片以及顶层 `thinking` 字段翻译与清理）。
 - 把 Mistral 返回的思考块统一改写为 `reasoning_content`，让 CPA 正确转换到各客户端协议。
 - 管理多把 Mistral API key，支持按优先级（`priority`）或同优先级轮询（`round-robin`）调度，遇到 `402` 或上游故障时在当前请求上自动切换下一把凭据，并支持不改写配置文件的即时冷却重置。
-- 直连模式使用 Go 1.26 原生 `HTTP2Config` PING 健康检查、紧凑 TCP 保活、Linux `TCP_USER_TIMEOUT`、`httptrace` 连接复用追踪、可选的首字超时单次新鲜连接重试与粘性节点 `x-affinity` 逃逸，以及可选的超时会话级 `x-affinity` 纪元轮换。
+- 直连模式使用 Go 1.26 原生 `HTTP2Config` PING 健康检查、紧凑 TCP 保活、Linux `TCP_USER_TIMEOUT`、`httptrace` 连接复用追踪、逐次尝试 `retry_reasons` 重试溯源，以及保留 `x-affinity` 的新鲜连接首字超时自动重试（`0..3`，默认 `3`），兼顾故障自愈与 ~99.9% KV 缓存命中率。
 - 稳定维护 `prompt_cache_key` 与 `x-affinity` 请求头，让长对话与压缩重放持续命中同一推理节点的 KV 缓存。
 - 读取 Mistral 账单接口（`/billing/subscription`、`/billing/budget`、`/api/vibe/whoami`），在控制台展示 API 与 Vibe Code 两份月度额度；根据当前 `vibe-billing` 配置动态判定生效额度，用尽时自动绕开并在重置日期后自动恢复。
 - 内嵌单文件 React + TypeScript 现代化控制台（支持亮/暗色主题与中/英文切换），提供概览指标、凭据与额度管理、上游模型发现与交互式操场、服务端日志检索/筛选/详情抽屉、传输诊断与多端点并发探测，以及脱敏配置导出与校验。
@@ -72,10 +72,9 @@ plugins:
       endpoint: "auto"
       routing-strategy: "priority"
       log-retention: 200
-      stream-idle-seconds: 300
-      first-byte-seconds: 300
-      first-byte-retries: 0
-      affinity-rotate-on-timeout: false
+      stream-idle-seconds: 180
+      first-byte-seconds: 45
+      first-byte-retries: 3
       h2-ping-interval-seconds: 15
       idle-conn-timeout-seconds: 45
       failover: true
@@ -106,10 +105,9 @@ plugins:
 | `endpoint` | `auto` | `auto`、`openai` 或 `native`。`auto` 在官方地址走 `/openai/v1/chat/completions`，自定义地址保持原生 `/chat/completions`。 |
 | `routing-strategy` | `priority` | `priority`（严格按优先级从高到低）或 `round-robin`（在相同优先级的健康凭据间轮询分摊流量）。 |
 | `log-retention` | `200` | `requests.jsonl` 保留的日志条数（`10`–`5000`）。 |
-| `stream-idle-seconds` | `300` | 流式空闲截断秒数（`0`–`3600`，`0` 关闭）。仅真实模型输出重置计时，心跳注释不会重置。 |
-| `first-byte-seconds` | `300` | 直连模式等待响应头的首字预算（`0`–`900`，`0` 关闭）。开启 `ignore-proxy` 后同时作用于流式与非流式直连请求。 |
-| `first-byte-retries` | `0` | 可选首字超时重试次数（`0` 或 `1`）。仅当 `1 <= first-byte-seconds <= 90` 且下游未断开时生效，强制新建连接并逃离拥堵节点（默认去掉 `x-affinity`；开启 `affinity-rotate-on-timeout` 时改用新纪元键预热新节点）。 |
-| `affinity-rotate-on-timeout` | `false` | 可选的会话级 `x-affinity` 纪元轮换开关（纯内存 30 分钟 TTL、上限 1024 个会话，零磁盘 I/O）。开启后遇到 `504` 首字超时会自动递增该会话纪元，使本次重试及后续多轮对话迁移并固定到健康推理节点（同步更新同源 `prompt_cache_key`）；代价是迁移当轮会产生一次约 2–4 秒的冷 KV 缓存预填充，随后在新节点恢复高缓存命中率。 |
+| `stream-idle-seconds` | `180` | 流式空闲截断秒数（`0`–`3600`，`0` 关闭）。仅真实模型输出重置计时，心跳注释不会重置。 |
+| `first-byte-seconds` | `45` | 直连模式等待响应头的首字预算（`0`–`900`，`0` 关闭）。开启 `ignore-proxy` 后同时作用于流式与非流式直连请求。 |
+| `first-byte-retries` | `3` | 首字超时自动重试次数（`0`–`3`）。在下游存活且 `已耗时 + first-byte-seconds <= 300s` 时取消停滞请求并立即新建连接重试，全程保留 `x-affinity` 与 `prompt_cache_key` 以维持 ~99.9% KV 缓存命中。 |
 | `h2-ping-interval-seconds` | `15` | 直连 HTTP/2 PING 健康检查间隔秒数（`0`–`300`，`0` 关闭）。死连接可在 `间隔 + 10s` 内被主动摘除。 |
 | `idle-conn-timeout-seconds` | `45` | 直连 HTTP 连接池空闲超时秒数（`0`–`600`，`0` 关闭）。 |
 | `failover` | `true` | 遇到 `401`、`402`、`403`、`408`、`425`、`429`、`5xx` 或传输错误时自动切换下一把凭据。 |
@@ -136,10 +134,10 @@ plugins:
 开启 `ignore-proxy: true` 后，插件启用内置加固 Go 1.26 HTTP/2 传输层：
 - **死连接快检**：`HTTP2Config.SendPingTimeout`（默认 `15s`）+ `PingTimeout`（`10s`）+ `WriteByteTimeout`（`30s`）+ TCP 保活（`15s/5s×3`）+ Linux `TCP_USER_TIMEOUT`（`25s`）。
 - **双预算保护**：
-  - `first-byte-seconds` 限制等待响应头的时间。若开启 `first-byte-retries: 1` 且 `first-byte-seconds <= 90`，遇首字超时会在下游存活时新建连接并脱粘重试一次（默认去掉 `x-affinity`，开启 `affinity-rotate-on-timeout: true` 时改用新纪元键直接在新节点预热 KV 缓存）。开启 `affinity-rotate-on-timeout: true`（默认 `false`）后，即使 `first-byte-retries: 0`，首字超时也会在内存中递增该会话的 30 分钟 TTL 纪元（最多追踪 1024 个会话），使客户端重试与后续对话迁移到健康节点（代价是迁移当轮有一次约 2–4 秒的冷缓存预填充）；重试仍超时则返回 `request_scoped` `504` 且不冷却凭据。
-  - `stream-idle-seconds` 限制收到响应头后连续无真实模型输出的静默时长（兼容原生 `[]any` 思考块与 OpenAI 字符串增量，心跳注释不重置计时）。超时记为 `504` 并向客户端发送错误 SSE 事件与 `[DONE]`。
+  - `first-byte-seconds`（默认 `45s`）限制等待响应头的时间。遇上游首字黑洞时，`first-byte-retries`（默认 `3`，范围 `0..3`）会在下游存活且总首字预算未超过 `300s` 时取消停滞请求并立即新建连接重试（不重置共享连接池，不影响同连接上的并发请求），全程保留 `x-affinity` 与 `prompt_cache_key`，以 ~99.9% 的 KV 缓存命中率在 2–6 秒内恢复。所有重试（`attempt > 0`，包括瞬时 5xx/RST 重试）均使用新建连接；瞬时错误重试保留退避并计入 `upstream_retries`，首字超时重试零退避立即触发并计入独立 `first_byte_retries` 计数。重试耗尽仍超时则返回 `request_scoped` `504` 且不冷却凭据。旧版 `v0.8.0`/`v0.8.1` 配置中残留的 `affinity-rotate-on-timeout` 字段在读取时自动忽略，保存时自动清理。
+  - `stream-idle-seconds`（默认 `180s`）限制收到响应头后连续无真实模型输出的静默时长（兼容原生 `[]any` 思考块与 OpenAI 字符串增量，心跳注释不重置计时）。超时记为 `504` 并向客户端发送错误 SSE 事件与 `[DONE]`。
 - **下游断开感知**：CPA schema v11+ 环境下持续探测 `host.context.done`，客户端断开后立即中断上游连接并记录 `499`。
-- **诊断面板**：直连请求记录 `httptrace` 关键指标（`reused_conn`、`conn_idle_ms`、`dial_ms`、`wrote_request_ms`、`remote_addr`、`protocol`、`upstream_request_id`、`affinity_dropped`、`affinity_epoch`），在「诊断」页提供实时计数（含 `affinity_rotations` 与 `active_affinity_rotations`）、一键重置空闲连接以及 `/models`、`/billing/budget`、`/api/vibe/whoami` 并发探测。
+- **诊断面板**：直连请求记录 `httptrace` 关键指标（`reused_conn`、`conn_idle_ms`、`dial_ms`、`wrote_request_ms`、`remote_addr`、`protocol`、`upstream_request_id`）及逐次失败溯源 `retry_reasons`（如 `att1:first_byte_timeout@45012ms`、`att2:http_502@1240ms`），在请求剖析抽屉中提供「重试溯源」卡片，并在「诊断」页提供实时计数（含 `first_byte_retries` 与 `upstream_retries`）、一键重置空闲连接以及 `/models`、`/billing/budget`、`/api/vibe/whoami` 并发探测。
 
 ## 从源码构建
 

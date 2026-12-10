@@ -27,9 +27,9 @@ const (
 	RoutingRoundRobin = "round-robin"
 
 	DefaultLogRetention           = 200
-	DefaultStreamIdleSeconds      = 300
-	DefaultFirstByteSeconds       = 300
-	DefaultFirstByteRetries       = 0
+	DefaultStreamIdleSeconds      = 180
+	DefaultFirstByteSeconds       = 45
+	DefaultFirstByteRetries       = 3
 	DefaultH2PingIntervalSeconds  = 15
 	DefaultIdleConnTimeoutSeconds = 45
 	DefaultCooldownSeconds        = 60
@@ -38,25 +38,24 @@ const (
 
 // Settings holds the normalized runtime configuration for the Mistral plugin.
 type Settings struct {
-	BaseURL                 string
-	ConsoleURL              string
-	Endpoint                string
-	RoutingStrategy         string
-	LogRetention            int
-	StreamIdleSeconds       int
-	FirstByteSeconds        int
-	FirstByteRetries        int
-	AffinityRotateOnTimeout bool
-	H2PingIntervalSeconds   int
-	IdleConnTimeoutSeconds  int
-	Failover                bool
-	IgnoreProxy             bool
-	CooldownSeconds         int
-	QuotaMonitoring         bool
-	QuotaRefreshSeconds     int
-	VibeBilling             bool
-	Credentials             []Credential
-	Models                  []ModelAlias
+	BaseURL                string
+	ConsoleURL             string
+	Endpoint               string
+	RoutingStrategy        string
+	LogRetention           int
+	StreamIdleSeconds      int
+	FirstByteSeconds       int
+	FirstByteRetries       int
+	H2PingIntervalSeconds  int
+	IdleConnTimeoutSeconds int
+	Failover               bool
+	IgnoreProxy            bool
+	CooldownSeconds        int
+	QuotaMonitoring        bool
+	QuotaRefreshSeconds    int
+	VibeBilling            bool
+	Credentials            []Credential
+	Models                 []ModelAlias
 }
 
 // Credential represents a single configured Mistral API key.
@@ -79,23 +78,22 @@ type ModelAlias struct {
 // DefaultSettings returns the out-of-the-box configuration defaults.
 func DefaultSettings() Settings {
 	return Settings{
-		BaseURL:                 DefaultBaseURL,
-		ConsoleURL:              DefaultConsoleURL,
-		Endpoint:                EndpointAuto,
-		RoutingStrategy:         RoutingPriority,
-		LogRetention:            DefaultLogRetention,
-		StreamIdleSeconds:       DefaultStreamIdleSeconds,
-		FirstByteSeconds:        DefaultFirstByteSeconds,
-		FirstByteRetries:        DefaultFirstByteRetries,
-		AffinityRotateOnTimeout: false,
-		H2PingIntervalSeconds:   DefaultH2PingIntervalSeconds,
-		IdleConnTimeoutSeconds:  DefaultIdleConnTimeoutSeconds,
-		Failover:                true,
-		IgnoreProxy:             false,
-		CooldownSeconds:         DefaultCooldownSeconds,
-		QuotaMonitoring:         true,
-		QuotaRefreshSeconds:     DefaultQuotaRefreshSeconds,
-		VibeBilling:             true,
+		BaseURL:                DefaultBaseURL,
+		ConsoleURL:             DefaultConsoleURL,
+		Endpoint:               EndpointAuto,
+		RoutingStrategy:        RoutingPriority,
+		LogRetention:           DefaultLogRetention,
+		StreamIdleSeconds:      DefaultStreamIdleSeconds,
+		FirstByteSeconds:       DefaultFirstByteSeconds,
+		FirstByteRetries:       DefaultFirstByteRetries,
+		H2PingIntervalSeconds:  DefaultH2PingIntervalSeconds,
+		IdleConnTimeoutSeconds: DefaultIdleConnTimeoutSeconds,
+		Failover:               true,
+		IgnoreProxy:            false,
+		CooldownSeconds:        DefaultCooldownSeconds,
+		QuotaMonitoring:        true,
+		QuotaRefreshSeconds:    DefaultQuotaRefreshSeconds,
+		VibeBilling:            true,
 		Models: []ModelAlias{
 			{Client: "deepseek-v4.1-flash", Upstream: "deepseek-v4-1-flash-1017"},
 			{Client: "glm-5.3", Upstream: "zai-glm-5-3"},
@@ -279,8 +277,8 @@ func Validate(s Settings) ValidationResult {
 	if s.FirstByteSeconds < 0 || s.FirstByteSeconds > 900 {
 		errs = append(errs, "first byte seconds must be between 0 and 900")
 	}
-	if s.FirstByteRetries < 0 || s.FirstByteRetries > 1 {
-		errs = append(errs, "first byte retries must be 0 or 1")
+	if s.FirstByteRetries < 0 || s.FirstByteRetries > 3 {
+		errs = append(errs, "first byte retries must be between 0 and 3")
 	}
 	if s.H2PingIntervalSeconds < 0 || s.H2PingIntervalSeconds > 300 {
 		errs = append(errs, "h2 ping interval seconds must be between 0 and 300")
@@ -302,14 +300,11 @@ func Validate(s Settings) ValidationResult {
 	if len(s.Models) == 0 {
 		warnings = append(warnings, "no model mappings are configured")
 	}
-	if s.FirstByteRetries > 0 && (s.FirstByteSeconds <= 0 || s.FirstByteSeconds > 90) {
-		warnings = append(warnings, "first-byte-retries only triggers when first-byte-seconds is between 1 and 90")
+	if s.FirstByteRetries > 0 && (s.FirstByteSeconds <= 0 || s.FirstByteSeconds > 150) {
+		warnings = append(warnings, "first-byte-retries only triggers when first-byte-seconds is between 1 and 150 (bounded by 300s total pre-first-byte budget)")
 	}
 	if s.FirstByteRetries > 0 && !s.IgnoreProxy {
 		warnings = append(warnings, "first-byte-retries and HTTP/2 transport tuning only apply when ignore-proxy is enabled")
-	}
-	if s.AffinityRotateOnTimeout && (!s.IgnoreProxy || s.FirstByteSeconds == 0) {
-		warnings = append(warnings, "affinity-rotate-on-timeout only triggers when ignore-proxy is enabled and first-byte-seconds > 0")
 	}
 	if s.StreamIdleSeconds == 0 {
 		warnings = append(warnings, "stream-idle-seconds is 0: stalled streams will not be automatically cut off")
@@ -401,25 +396,24 @@ func Export(s Settings, format string, configPath string) (ExportResult, error) 
 			})
 		}
 		payload := map[string]any{
-			"base_url":                   redacted.BaseURL,
-			"console_url":                redacted.ConsoleURL,
-			"endpoint":                   NormalizeEndpoint(redacted.Endpoint),
-			"routing_strategy":           NormalizeRoutingStrategy(redacted.RoutingStrategy),
-			"log_retention":              redacted.LogRetention,
-			"stream_idle_seconds":        redacted.StreamIdleSeconds,
-			"first_byte_seconds":         redacted.FirstByteSeconds,
-			"first_byte_retries":         redacted.FirstByteRetries,
-			"affinity_rotate_on_timeout": redacted.AffinityRotateOnTimeout,
-			"h2_ping_interval_seconds":   redacted.H2PingIntervalSeconds,
-			"idle_conn_timeout_seconds":  redacted.IdleConnTimeoutSeconds,
-			"failover":                   redacted.Failover,
-			"ignore_proxy":               redacted.IgnoreProxy,
-			"cooldown_seconds":           redacted.CooldownSeconds,
-			"quota_monitoring":           redacted.QuotaMonitoring,
-			"quota_refresh_seconds":      redacted.QuotaRefreshSeconds,
-			"vibe_billing":               redacted.VibeBilling,
-			"credentials":                creds,
-			"models":                     models,
+			"base_url":                  redacted.BaseURL,
+			"console_url":               redacted.ConsoleURL,
+			"endpoint":                  NormalizeEndpoint(redacted.Endpoint),
+			"routing_strategy":          NormalizeRoutingStrategy(redacted.RoutingStrategy),
+			"log_retention":             redacted.LogRetention,
+			"stream_idle_seconds":       redacted.StreamIdleSeconds,
+			"first_byte_seconds":        redacted.FirstByteSeconds,
+			"first_byte_retries":        redacted.FirstByteRetries,
+			"h2_ping_interval_seconds":  redacted.H2PingIntervalSeconds,
+			"idle_conn_timeout_seconds": redacted.IdleConnTimeoutSeconds,
+			"failover":                  redacted.Failover,
+			"ignore_proxy":              redacted.IgnoreProxy,
+			"cooldown_seconds":          redacted.CooldownSeconds,
+			"quota_monitoring":          redacted.QuotaMonitoring,
+			"quota_refresh_seconds":     redacted.QuotaRefreshSeconds,
+			"vibe_billing":              redacted.VibeBilling,
+			"credentials":               creds,
+			"models":                    models,
 		}
 		raw, err := json.MarshalIndent(payload, "", "  ")
 		if err != nil {

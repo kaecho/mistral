@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kaecho/mistral/internal/abi"
@@ -16,10 +17,19 @@ import (
 	"github.com/kaecho/mistral/internal/transport"
 )
 
+const maxTotalFirstByteBudget = 300 * time.Second
+
+func (r *Runtime) currentTime() time.Time {
+	if r != nil && r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
 // Execute handles both executor.execute (stream=false) and
 // executor.execute_stream (stream=true) with single-pass request conversion,
-// hardened HTTP/2 transport, 402 failover, and opt-in bounded first-byte retry
-// with fresh-connection + sticky-pod x-affinity escape.
+// hardened HTTP/2 transport, 402 failover, and bounded fresh-connection
+// cancel-then-retry on first-byte timeouts while preserving x-affinity.
 func (r *Runtime) Execute(request []byte, stream bool) []byte {
 	var req struct {
 		Model           string              `json:"Model"`
@@ -78,7 +88,7 @@ func (r *Runtime) Execute(request []byte, stream bool) []byte {
 
 	r.Transport.RecordRequest()
 
-	started := time.Now()
+	started := r.currentTime()
 	transportMode := "host_bridge"
 	if current.IgnoreProxy {
 		transportMode = "direct"
@@ -98,19 +108,24 @@ func (r *Runtime) Execute(request []byte, stream bool) []byte {
 	}
 
 	firstByteBudget := time.Duration(current.FirstByteSeconds) * time.Second
-	allowFirstByteRetry := current.FirstByteRetries > 0 && current.FirstByteSeconds > 0 && current.FirstByteSeconds <= 90
 	baseAffinity := prepared.Cache.Affinity
-	sameKeyAsAffinity := prepared.Cache.Key != "" && baseAffinity != "" &&
-		(prepared.Cache.Key == baseAffinity || cache.AffinityHeaderValue(prepared.Cache.Key) == baseAffinity)
-	rotateAffinity := current.AffinityRotateOnTimeout && baseAffinity != "" && r.AffinityEpochs != nil
-	rotatedPayloads := map[int][]byte{}
 
 	var lastStatus int
 	var lastErr string
 	var lastTrace transport.TraceInfo
+	var lastAttemptDurMs int64
+	var retryReasons []string
 	attempts := 0
 	requestScoped := false
 	firstByteRetriesUsed := 0
+
+	canFirstByteRetry := func() bool {
+		return current.FirstByteRetries > 0 &&
+			firstByteBudget > 0 &&
+			firstByteRetriesUsed < current.FirstByteRetries &&
+			r.currentTime().Sub(started)+firstByteBudget <= maxTotalFirstByteBudget &&
+			!r.Transport.IsDownstreamDone(req.HostCallbackID)
+	}
 
 attempts:
 	for index, cred := range candidates {
@@ -130,56 +145,30 @@ attempts:
 			baseHeaders[cache.PromptCacheAffinityHeader] = []string{baseAffinity}
 		}
 
-		forceFreshConn := false
-		dropAffinity := false
+		skipBackoff := false
 		maxAttempts := routing.MaxUpstreamAttempts
 
 		for attempt := 0; attempt < maxAttempts; attempt++ {
-			if attempt > 0 && !forceFreshConn {
-				r.Transport.RecordUpstreamRetry()
-				if r.retryBackoff > 0 {
-					time.Sleep(r.retryBackoff)
+			if attempt > 0 {
+				if !skipBackoff {
+					r.Transport.RecordUpstreamRetry()
+					if r.retryBackoff > 0 {
+						time.Sleep(r.retryBackoff)
+					}
 				}
+				skipBackoff = false
 			}
 			attempts++
 			entry.Attempts = attempts
-
-			headers := cloneHeaders(baseHeaders)
-			attemptPayload := prepared.Payload
-
-			epoch := 0
-			if rotateAffinity {
-				epoch = r.AffinityEpochs.Epoch(baseAffinity)
-			}
-			entry.AffinityEpoch = epoch
-
-			if rotateAffinity && epoch > 0 {
-				effectiveAffinity := cache.ApplyAffinityEpoch(baseAffinity, epoch)
-				headers[cache.PromptCacheAffinityHeader] = []string{effectiveAffinity}
-				entry.CacheAffinity = cache.ShortHash(effectiveAffinity)
-				if sameKeyAsAffinity {
-					cachedPayload, ok := rotatedPayloads[epoch]
-					if !ok {
-						cachedPayload = cache.ReplacePromptCacheKey(prepared.Payload, effectiveAffinity)
-						rotatedPayloads[epoch] = cachedPayload
-					}
-					attemptPayload = cachedPayload
-					entry.CacheKey = cache.ShortHash(effectiveAffinity)
-					entry.PrefixHash = cache.PayloadPrefixHash(attemptPayload)
-				} else {
-					entry.CacheKey = cache.ShortHash(prepared.Cache.Key)
-					entry.PrefixHash = prepared.PrefixHash
-				}
-				entry.AffinityDropped = dropAffinity
+			if len(retryReasons) > 0 {
+				entry.RetryReasons = append([]string(nil), retryReasons...)
 			} else {
-				entry.CacheAffinity = cache.ShortHash(baseAffinity)
-				entry.CacheKey = cache.ShortHash(prepared.Cache.Key)
-				entry.PrefixHash = prepared.PrefixHash
-				entry.AffinityDropped = dropAffinity && baseAffinity != ""
-				if entry.AffinityDropped {
-					delete(headers, cache.PromptCacheAffinityHeader)
-				}
+				entry.RetryReasons = nil
 			}
+
+			forceFreshConn := attempt > 0
+			headers := cloneHeaders(baseHeaders)
+			attemptStarted := r.currentTime()
 
 			if stream {
 				status, traceInfo, err := r.streamFunc(transport.StreamOptions{
@@ -187,7 +176,7 @@ attempts:
 					StreamID:        req.StreamID,
 					URL:             chatURL,
 					Headers:         headers,
-					Payload:         attemptPayload,
+					Payload:         prepared.Payload,
 					Started:         started,
 					Entry:           entry,
 					Direct:          current.IgnoreProxy,
@@ -199,6 +188,7 @@ attempts:
 					RedactSecret:    cred.APIKey,
 					OnLog:           r.Telemetry.Append,
 				})
+				lastAttemptDurMs = r.currentTime().Sub(attemptStarted).Milliseconds()
 				lastTrace = traceInfo
 				if err == nil {
 					r.Routing.RecordSuccess(cred.ID)
@@ -215,20 +205,11 @@ attempts:
 					break attempts
 				}
 				if errors.Is(err, transport.ErrFirstByteTimeout) {
-					if rotateAffinity {
-						newEpoch := r.AffinityEpochs.Rotate(baseAffinity)
-						r.Transport.RecordAffinityRotation()
-						entry.AffinityEpoch = newEpoch
-					}
-					if allowFirstByteRetry && firstByteRetriesUsed < current.FirstByteRetries && !r.Transport.IsDownstreamDone(req.HostCallbackID) {
+					if canFirstByteRetry() {
+						retryReasons = append(retryReasons, formatFirstByteRetryReason(attempts, lastAttemptDurMs, cred.APIKey))
 						firstByteRetriesUsed++
-						r.Transport.RecordUpstreamRetry()
-						if baseAffinity != "" {
-							r.Transport.RecordAffinityEscape()
-						}
-						r.Transport.ResetPools()
-						forceFreshConn = true
-						dropAffinity = true
+						r.Transport.RecordFirstByteRetry()
+						skipBackoff = true
 						if attempt+1 >= maxAttempts {
 							maxAttempts = attempt + 2
 						}
@@ -245,13 +226,14 @@ attempts:
 					Method:          http.MethodPost,
 					URL:             chatURL,
 					Headers:         headers,
-					Body:            attemptPayload,
+					Body:            prepared.Payload,
 					FirstByteBudget: firstByteBudget,
 					H2PingInterval:  current.H2PingIntervalSeconds,
 					IdleConnTimeout: current.IdleConnTimeoutSeconds,
 					ForceFreshConn:  forceFreshConn,
 					RedactSecret:    cred.APIKey,
 				})
+				lastAttemptDurMs = r.currentTime().Sub(attemptStarted).Milliseconds()
 				lastTrace = res.Trace
 				if res.Transport != "" {
 					entry.Transport = res.Transport
@@ -263,7 +245,7 @@ attempts:
 						rewritten = value
 					}
 					entry.Status = res.StatusCode
-					entry.DurationMs = time.Since(started).Milliseconds()
+					entry.DurationMs = r.currentTime().Sub(started).Milliseconds()
 					entry.TTFBMs = entry.DurationMs
 					transport.ApplyTrace(&entry, res.Trace)
 					entry.ApplyUsage(protocol.UsageFromJSON(res.Body), entry.DurationMs)
@@ -281,20 +263,11 @@ attempts:
 						break attempts
 					}
 					if errors.Is(err, transport.ErrFirstByteTimeout) {
-						if rotateAffinity {
-							newEpoch := r.AffinityEpochs.Rotate(baseAffinity)
-							r.Transport.RecordAffinityRotation()
-							entry.AffinityEpoch = newEpoch
-						}
-						if allowFirstByteRetry && firstByteRetriesUsed < current.FirstByteRetries && !r.Transport.IsDownstreamDone(req.HostCallbackID) {
+						if canFirstByteRetry() {
+							retryReasons = append(retryReasons, formatFirstByteRetryReason(attempts, lastAttemptDurMs, cred.APIKey))
 							firstByteRetriesUsed++
-							r.Transport.RecordUpstreamRetry()
-							if baseAffinity != "" {
-								r.Transport.RecordAffinityEscape()
-							}
-							r.Transport.ResetPools()
-							forceFreshConn = true
-							dropAffinity = true
+							r.Transport.RecordFirstByteRetry()
+							skipBackoff = true
 							if attempt+1 >= maxAttempts {
 								maxAttempts = attempt + 2
 							}
@@ -314,10 +287,11 @@ attempts:
 				}
 			}
 
-			// Reset one-shot flags if a non-first-byte transient retry occurs.
-			forceFreshConn = false
 			if !routing.TransientUpstreamStatus(lastStatus) {
 				break
+			}
+			if attempt+1 < maxAttempts {
+				retryReasons = append(retryReasons, formatRetryReason(attempts, lastStatus, lastErr, lastAttemptDurMs, cred.APIKey))
 			}
 		}
 
@@ -331,6 +305,7 @@ attempts:
 		if !routing.RetryableStatus(lastStatus) || index == len(candidates)-1 {
 			break
 		}
+		retryReasons = append(retryReasons, formatRetryReason(attempts, lastStatus, lastErr, lastAttemptDurMs, cred.APIKey))
 	}
 
 	status := lastStatus
@@ -338,8 +313,13 @@ attempts:
 		status = http.StatusBadGateway
 	}
 	entry.Status = status
-	entry.DurationMs = time.Since(started).Milliseconds()
+	entry.DurationMs = r.currentTime().Sub(started).Milliseconds()
 	entry.Error = lastErr
+	if len(retryReasons) > 0 {
+		entry.RetryReasons = append([]string(nil), retryReasons...)
+	} else {
+		entry.RetryReasons = nil
+	}
 	transport.ApplyTrace(&entry, lastTrace)
 	r.Telemetry.Append(entry)
 
@@ -351,6 +331,44 @@ attempts:
 		retryAfter = routing.UpstreamRetryAfterSecs
 	}
 	return abi.UpstreamErrorEnvelope(lastErr, status, retryAfter)
+}
+
+func formatFirstByteRetryReason(attempt int, durMs int64, secret string) string {
+	if durMs < 0 {
+		durMs = 0
+	}
+	return abi.RedactSecret(fmt.Sprintf("att%d:first_byte_timeout@%dms", attempt, durMs), secret)
+}
+
+func formatRetryReason(attempt int, status int, errText string, durMs int64, secret string) string {
+	if durMs < 0 {
+		durMs = 0
+	}
+	var raw string
+	if status > 0 {
+		raw = fmt.Sprintf("att%d:http_%d@%dms", attempt, status, durMs)
+	} else {
+		raw = fmt.Sprintf("att%d:%s@%dms", attempt, transportErrorClass(errText), durMs)
+	}
+	return abi.RedactSecret(raw, secret)
+}
+
+func transportErrorClass(errText string) string {
+	lower := strings.ToLower(errText)
+	switch {
+	case strings.Contains(lower, "rst_stream") || strings.Contains(lower, "goaway") || strings.Contains(lower, "http2"):
+		return "transport_err:h2"
+	case strings.Contains(lower, "connection reset") || strings.Contains(lower, "broken pipe"):
+		return "transport_err:reset"
+	case strings.Contains(lower, "eof"):
+		return "transport_err:eof"
+	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded"):
+		return "transport_err:timeout"
+	case strings.Contains(lower, "connection refused") || strings.Contains(lower, "no such host") || strings.Contains(lower, "dial "):
+		return "transport_err:dial"
+	default:
+		return "transport_err"
+	}
 }
 
 func cloneHeaders(src map[string][]string) map[string][]string {

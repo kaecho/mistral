@@ -21,10 +21,9 @@ let state = {
   config_path: '/opt/CLIProxyAPI/config.yaml',
   schema_version: 11,
   log_retention: 500,
-  stream_idle_seconds: 300,
-  first_byte_seconds: 90,
-  first_byte_retries: 1,
-  affinity_rotate_on_timeout: false,
+  stream_idle_seconds: 180,
+  first_byte_seconds: 45,
+  first_byte_retries: 3,
   h2_ping_interval_seconds: 15,
   idle_conn_timeout_seconds: 45,
   failover: true,
@@ -33,7 +32,7 @@ let state = {
   quota_monitoring: true,
   quota_refresh_seconds: 600,
   vibe_billing: true,
-  version: '0.8.1',
+  version: '0.8.2',
   credentials: [
     {
       id: 's1',
@@ -208,11 +207,9 @@ let state = {
     ignore_proxy: true,
     chat_endpoint: 'https://api.mistral.ai/openai/v1/chat/completions',
     endpoint_mode: 'auto',
-    first_byte_seconds: 90,
-    first_byte_retries: 1,
-    affinity_rotate_on_timeout: false,
-    active_affinity_rotations: 1,
-    stream_idle_seconds: 300,
+    first_byte_seconds: 45,
+    first_byte_retries: 3,
+    stream_idle_seconds: 180,
     h2_ping_interval_seconds: 15,
     h2_ping_timeout_seconds: 10,
     idle_conn_timeout_seconds: 45,
@@ -222,21 +219,20 @@ let state = {
     counters: {
       requests_total: 274,
       direct_streams_opened: 266,
-      first_byte_timeouts: 3,
+      first_byte_timeouts: 6,
+      first_byte_retries: 5,
       idle_cutoffs: 0,
       downstream_cancels: 2,
-      upstream_retries: 4,
+      upstream_retries: 3,
       failovers: 2,
       h2_errors: 1,
       h2_ping_failures: 1,
-      reused_conn_timeouts: 2,
-      fresh_conn_timeouts: 1,
-      affinity_escapes: 2,
-      affinity_rotations: 2,
+      reused_conn_timeouts: 3,
+      fresh_conn_timeouts: 3,
       pool_resets: 1,
     },
     last_pool_reset_at: minsAgo(48),
-    last_error: 'upstream first byte timeout after 90s without response headers',
+    last_error: 'upstream first byte timeout after 45s without response headers',
     last_error_at: minsAgo(16),
   },
 };
@@ -273,7 +269,6 @@ let logs = [
     wrote_request_ms: 14,
     remote_addr: '172.66.2.203:443',
     upstream_request_id: '9a8f12c301e4-ICN',
-    affinity_dropped: false,
   },
   {
     time: minsAgo(3),
@@ -281,16 +276,16 @@ let logs = [
     upstream: 'deepseek-v4-1-flash-1017',
     credential: 'Primary EDU Vibe',
     status: 200,
-    ttfb_ms: 1798,
-    duration_ms: 2603,
+    ttfb_ms: 48120,
+    duration_ms: 49380,
     stream: true,
     billing: 'vibe',
-    attempts: 2,
-    prompt_tokens: 121379,
-    completion_tokens: 248,
-    cached_tokens: 120832,
-    tokens_per_second: 308.1,
-    cache_hit_rate: 0.9955,
+    attempts: 3,
+    prompt_tokens: 269011,
+    completion_tokens: 312,
+    cached_tokens: 268928,
+    tokens_per_second: 247.6,
+    cache_hit_rate: 0.9997,
     cache_key_source: 'root',
     cache_key: '9ab17f28c294',
     cache_affinity_source: 'session',
@@ -301,12 +296,14 @@ let logs = [
     protocol: 'HTTP/2.0',
     reused_conn: false,
     conn_idle_ms: 0,
-    dial_ms: 168,
-    wrote_request_ms: 19,
+    dial_ms: 142,
+    wrote_request_ms: 18,
     remote_addr: '162.159.142.207:443',
     upstream_request_id: '9a8f11b7402a-ICN',
-    affinity_dropped: true,
-    affinity_epoch: 1,
+    retry_reasons: [
+      'att1:first_byte_timeout@45012ms',
+      'att2:http_502@1240ms',
+    ],
   },
   {
     time: minsAgo(6),
@@ -315,10 +312,10 @@ let logs = [
     credential: 'Primary EDU Vibe',
     status: 504,
     ttfb_ms: 0,
-    duration_ms: 90015,
+    duration_ms: 180048,
     stream: true,
     billing: 'vibe',
-    attempts: 1,
+    attempts: 4,
     prompt_tokens: 0,
     completion_tokens: 0,
     cached_tokens: 0,
@@ -330,14 +327,18 @@ let logs = [
     endpoint: 'https://api.mistral.ai/openai/v1/chat/completions',
     transport: 'direct',
     protocol: 'HTTP/2.0',
-    reused_conn: true,
-    conn_idle_ms: 2040,
-    dial_ms: 0,
+    reused_conn: false,
+    conn_idle_ms: 0,
+    dial_ms: 138,
     wrote_request_ms: 12,
     remote_addr: '172.66.2.203:443',
     upstream_request_id: '9a8f0c8811dd-ICN',
-    affinity_dropped: false,
-    error: 'upstream first byte timeout after 90s without response headers',
+    retry_reasons: [
+      'att1:first_byte_timeout@45011ms',
+      'att2:first_byte_timeout@45014ms',
+      'att3:first_byte_timeout@45012ms',
+    ],
+    error: 'upstream first byte timeout after 45s without response headers',
   },
   {
     time: minsAgo(9),
@@ -370,7 +371,6 @@ let logs = [
     wrote_request_ms: 11,
     remote_addr: '172.66.2.203:443',
     upstream_request_id: '9a8f08ab71fe-ICN',
-    affinity_dropped: false,
   },
   {
     time: minsAgo(14),
@@ -859,7 +859,7 @@ const server = createServer((req, res) => {
             reasoning_effort: body.reasoning || alias?.reasoning || 'passthrough',
             reasoning:
               'Confirmed request reached /openai/v1/chat/completions over HTTP/2 with Vibe call_type attribution intact.',
-            reply: `OK — responding from ${alias?.upstream_id || body.id} via Mistral CPA plugin v0.8.1.`,
+            reply: `OK — responding from ${alias?.upstream_id || body.id} via Mistral CPA plugin v0.8.2.`,
             prompt_tokens: 46,
             completion_tokens: 24,
             cached_tokens: 0,
@@ -914,8 +914,6 @@ const server = createServer((req, res) => {
             stream_idle_seconds: body.stream_idle_seconds ?? state.stream_idle_seconds,
             first_byte_seconds: body.first_byte_seconds ?? state.first_byte_seconds,
             first_byte_retries: body.first_byte_retries ?? state.first_byte_retries,
-            affinity_rotate_on_timeout:
-              body.affinity_rotate_on_timeout ?? state.affinity_rotate_on_timeout,
             h2_ping_interval_seconds: body.h2_ping_interval_seconds ?? state.h2_ping_interval_seconds,
             idle_conn_timeout_seconds: body.idle_conn_timeout_seconds ?? state.idle_conn_timeout_seconds,
             failover: body.failover ?? state.failover,
@@ -927,7 +925,6 @@ const server = createServer((req, res) => {
           });
           state.transport.first_byte_seconds = state.first_byte_seconds;
           state.transport.first_byte_retries = state.first_byte_retries;
-          state.transport.affinity_rotate_on_timeout = state.affinity_rotate_on_timeout;
           state.transport.stream_idle_seconds = state.stream_idle_seconds;
           state.transport.h2_ping_interval_seconds = state.h2_ping_interval_seconds;
           state.transport.idle_conn_timeout_seconds = state.idle_conn_timeout_seconds;
@@ -938,14 +935,12 @@ const server = createServer((req, res) => {
 
         case 'validate-config': {
           const warnings = [];
-          if ((body.first_byte_retries ?? state.first_byte_retries) === 1 && (body.first_byte_seconds ?? state.first_byte_seconds) > 90) {
-            warnings.push('first_byte_retries only triggers when first_byte_seconds <= 90');
-          }
-          if (
-            (body.affinity_rotate_on_timeout ?? state.affinity_rotate_on_timeout) &&
-            (!(body.ignore_proxy ?? state.ignore_proxy) || (body.first_byte_seconds ?? state.first_byte_seconds) === 0)
-          ) {
-            warnings.push('affinity-rotate-on-timeout only triggers when ignore-proxy is enabled and first-byte-seconds > 0');
+          const fbRetries = body.first_byte_retries ?? state.first_byte_retries;
+          const fbSeconds = body.first_byte_seconds ?? state.first_byte_seconds;
+          if (fbRetries > 0 && (fbSeconds <= 0 || fbSeconds > 150)) {
+            warnings.push(
+              'first-byte-retries only triggers when first-byte-seconds is between 1 and 150 (bounded by 300s total pre-first-byte budget)',
+            );
           }
           return send(200, { ok: true, valid: true, errors: [], warnings });
         }
@@ -973,9 +968,9 @@ const server = createServer((req, res) => {
                   `      base-url: "${state.base_url}"`,
                   `      endpoint: "${state.endpoint}"`,
                   `      routing-strategy: "${state.routing_strategy}"`,
+                  `      stream-idle-seconds: ${state.stream_idle_seconds}`,
                   `      first-byte-seconds: ${state.first_byte_seconds}`,
                   `      first-byte-retries: ${state.first_byte_retries}`,
-                  `      affinity-rotate-on-timeout: ${state.affinity_rotate_on_timeout}`,
                   `      h2-ping-interval-seconds: ${state.h2_ping_interval_seconds}`,
                   `      idle-conn-timeout-seconds: ${state.idle_conn_timeout_seconds}`,
                   `      vibe-billing: ${state.vibe_billing}`,

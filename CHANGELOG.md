@@ -2,6 +2,19 @@
 
 All notable changes to the Mistral CLIProxyAPI plugin are documented in this file.
 
+## [0.8.2] - 2026-12-10
+
+### Transport Resilience & Retry Overhaul
+- **Smart Cancel-Then-Retry Preserving `x-affinity`**: Replaced sticky-pod `x-affinity` dropping/rotation with fresh-connection retries that preserve `x-affinity` and `prompt_cache_key` verbatim, recovering from upstream inference blackholes in ~2–6s at ~99.9% KV cache hit rate instead of paying a cold prefill penalty.
+- **Recommended Production Defaults**: Updated out-of-the-box defaults to `first-byte-seconds: 45` (was `300`), `first-byte-retries: 3` (was `0`, range expanded from `0..1` to `0..3`), and `stream-idle-seconds: 180` (was `300`).
+- **300s Total Pre-First-Byte Budget Guard**: Removed the hardcoded `first-byte-seconds <= 90` retry cliff; first-byte retries (stream and non-stream) now run whenever `firstByteRetriesUsed < first-byte-retries`, `elapsed + first-byte-seconds <= 300s`, and downstream is still alive (`!IsDownstreamDone`). Exhausted retries still return `request_scoped` `504` with zero credential cooldown.
+- **Non-Disruptive Fresh-Connection Retries**: Removed `ResetPools()` on first-byte timeout so concurrent requests sharing healthy multiplexed HTTP/2 connections are never disrupted. All retries (`attempt > 0`, including transient 5xx/RST retries) now use a fresh connection (`ForceFreshConn`), while keeping transient backoff + `upstream_retries` cleanly decoupled from immediate first-byte retries (tracked under the new `first_byte_retries` diagnostic counter).
+- **Per-Attempt Retry Telemetry (`retry_reasons`)**: Added additive `retry_reasons` (`[]string`, `omitempty`) to `requests.jsonl` recording each failed attempt before retry/failover (e.g. `att1:first_byte_timeout@45012ms`, `att2:http_502@1240ms`, `att1:transport_err:h2@68600ms`), redacted via `abi.RedactSecret`, searchable in log queries, and rendered in a dedicated **Retry History** panel inside the Console Inspector Drawer.
+
+### Cleanup & Backward Compatibility
+- Removed the obsolete `affinity-rotate-on-timeout` epoch rotation feature (`internal/cache/epoch.go`, `affinity_epoch`, `affinity_dropped`, `affinity_escapes`, `affinity_rotations`, `active_affinity_rotations`) and updated the embedded React console UI (Settings `0..3` retry selector, Diagnostics `First-Byte Retries` counter, Inspector Drawer Retry History).
+- Existing `v0.8.0`/`v0.8.1` `config.yaml` files containing `affinity-rotate-on-timeout` load cleanly without error (silently ignored on parse and stripped automatically on next save).
+
 ## [0.8.1] - 2026-12-10
 
 ### Bug Fixes

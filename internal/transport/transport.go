@@ -47,6 +47,7 @@ type Counters struct {
 	RequestsTotal       int64 `json:"requests_total"`
 	DirectStreamsOpened int64 `json:"direct_streams_opened"`
 	FirstByteTimeouts   int64 `json:"first_byte_timeouts"`
+	FirstByteRetries    int64 `json:"first_byte_retries"`
 	IdleCutoffs         int64 `json:"idle_cutoffs"`
 	DownstreamCancels   int64 `json:"downstream_cancels"`
 	UpstreamRetries     int64 `json:"upstream_retries"`
@@ -55,8 +56,6 @@ type Counters struct {
 	H2PingFailures      int64 `json:"h2_ping_failures"`
 	ReusedConnTimeouts  int64 `json:"reused_conn_timeouts"`
 	FreshConnTimeouts   int64 `json:"fresh_conn_timeouts"`
-	AffinityEscapes     int64 `json:"affinity_escapes"`
-	AffinityRotations   int64 `json:"affinity_rotations"`
 	PoolResets          int64 `json:"pool_resets"`
 }
 
@@ -69,8 +68,6 @@ type Diagnostics struct {
 	EndpointMode             string   `json:"endpoint_mode"`
 	FirstByteSeconds         int      `json:"first_byte_seconds"`
 	FirstByteRetries         int      `json:"first_byte_retries"`
-	AffinityRotateOnTimeout  bool     `json:"affinity_rotate_on_timeout"`
-	ActiveAffinityRotations  int      `json:"active_affinity_rotations"`
 	StreamIdleSeconds        int      `json:"stream_idle_seconds"`
 	H2PingIntervalSeconds    int      `json:"h2_ping_interval_seconds"`
 	H2PingTimeoutSeconds     int      `json:"h2_ping_timeout_seconds"`
@@ -118,12 +115,11 @@ type poolConfigKey struct {
 // Manager owns hardened Go 1.26 HTTP/2 direct transport pools, host-bridge
 // adapters, downstream cancellation watchers, and diagnostic counters.
 type Manager struct {
-	host                    abi.HostCaller
-	schema                  *abi.SchemaTracker
-	userAgent               string
-	contextPoller           func(callbackID string) (bool, error)
-	pollInterval            time.Duration
-	activeAffinityRotations func() int
+	host          abi.HostCaller
+	schema        *abi.SchemaTracker
+	userAgent     string
+	contextPoller func(callbackID string) (bool, error)
+	pollInterval  time.Duration
 
 	poolMu     sync.Mutex
 	directPool *http.Transport
@@ -134,6 +130,7 @@ type Manager struct {
 	requestsTotal       atomic.Int64
 	directStreamsOpened atomic.Int64
 	firstByteTimeouts   atomic.Int64
+	firstByteRetries    atomic.Int64
 	idleCutoffs         atomic.Int64
 	downstreamCancels   atomic.Int64
 	upstreamRetries     atomic.Int64
@@ -142,8 +139,6 @@ type Manager struct {
 	h2PingFailures      atomic.Int64
 	reusedConnTimeouts  atomic.Int64
 	freshConnTimeouts   atomic.Int64
-	affinityEscapes     atomic.Int64
-	affinityRotations   atomic.Int64
 	poolResets          atomic.Int64
 
 	metaMu          sync.Mutex
@@ -154,17 +149,16 @@ type Manager struct {
 
 // Options configures a transport Manager.
 type Options struct {
-	Host                    abi.HostCaller
-	Schema                  *abi.SchemaTracker
-	Version                 string
-	PollInterval            time.Duration
-	ContextPoller           func(callbackID string) (bool, error)
-	ActiveAffinityRotations func() int
+	Host          abi.HostCaller
+	Schema        *abi.SchemaTracker
+	Version       string
+	PollInterval  time.Duration
+	ContextPoller func(callbackID string) (bool, error)
 }
 
 // NewManager creates an isolated transport Manager with zero package globals.
 func NewManager(opts Options) *Manager {
-	ua := "kaecho-mistral/0.8.1"
+	ua := "kaecho-mistral/0.8.2"
 	if strings.TrimSpace(opts.Version) != "" {
 		ua = "kaecho-mistral/" + strings.TrimSpace(opts.Version)
 	}
@@ -177,12 +171,11 @@ func NewManager(opts Options) *Manager {
 		schema = &abi.SchemaTracker{}
 	}
 	m := &Manager{
-		host:                    opts.Host,
-		schema:                  schema,
-		userAgent:               ua,
-		pollInterval:            poll,
-		contextPoller:           opts.ContextPoller,
-		activeAffinityRotations: opts.ActiveAffinityRotations,
+		host:          opts.Host,
+		schema:        schema,
+		userAgent:     ua,
+		pollInterval:  poll,
+		contextPoller: opts.ContextPoller,
 	}
 	if m.contextPoller == nil {
 		m.contextPoller = m.defaultHostContextDone
@@ -334,17 +327,14 @@ func (m *Manager) recordH2Error(errType string) {
 // RecordRequest increments the total requests counter.
 func (m *Manager) RecordRequest() { m.requestsTotal.Add(1) }
 
-// RecordUpstreamRetry increments the upstream retries counter.
+// RecordUpstreamRetry increments the transient upstream retries counter.
 func (m *Manager) RecordUpstreamRetry() { m.upstreamRetries.Add(1) }
+
+// RecordFirstByteRetry increments the immediate first-byte timeout retries counter.
+func (m *Manager) RecordFirstByteRetry() { m.firstByteRetries.Add(1) }
 
 // RecordFailover increments the failover counter.
 func (m *Manager) RecordFailover() { m.failovers.Add(1) }
-
-// RecordAffinityEscape increments the sticky-pod x-affinity escape counter.
-func (m *Manager) RecordAffinityEscape() { m.affinityEscapes.Add(1) }
-
-// RecordAffinityRotation increments the session x-affinity epoch rotation counter.
-func (m *Manager) RecordAffinityRotation() { m.affinityRotations.Add(1) }
 
 // RecordError records the most recent redacted transport error for Diagnostics.
 func (m *Manager) RecordError(message string) {
@@ -371,11 +361,6 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 	lastErrAt := abi.FormatTime(m.lastErrorAt)
 	m.metaMu.Unlock()
 
-	activeRotations := 0
-	if m.activeAffinityRotations != nil {
-		activeRotations = m.activeAffinityRotations()
-	}
-
 	return Diagnostics{
 		Mode:                     mode,
 		IgnoreProxy:              s.IgnoreProxy,
@@ -383,8 +368,6 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 		EndpointMode:             config.NormalizeEndpoint(s.Endpoint),
 		FirstByteSeconds:         s.FirstByteSeconds,
 		FirstByteRetries:         s.FirstByteRetries,
-		AffinityRotateOnTimeout:  s.AffinityRotateOnTimeout,
-		ActiveAffinityRotations:  activeRotations,
 		StreamIdleSeconds:        s.StreamIdleSeconds,
 		H2PingIntervalSeconds:    s.H2PingIntervalSeconds,
 		H2PingTimeoutSeconds:     DefaultH2PingTimeoutSeconds,
@@ -396,6 +379,7 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 			RequestsTotal:       m.requestsTotal.Load(),
 			DirectStreamsOpened: m.directStreamsOpened.Load(),
 			FirstByteTimeouts:   m.firstByteTimeouts.Load(),
+			FirstByteRetries:    m.firstByteRetries.Load(),
 			IdleCutoffs:         m.idleCutoffs.Load(),
 			DownstreamCancels:   m.downstreamCancels.Load(),
 			UpstreamRetries:     m.upstreamRetries.Load(),
@@ -404,8 +388,6 @@ func (m *Manager) Diagnostics(s config.Settings) Diagnostics {
 			H2PingFailures:      m.h2PingFailures.Load(),
 			ReusedConnTimeouts:  m.reusedConnTimeouts.Load(),
 			FreshConnTimeouts:   m.freshConnTimeouts.Load(),
-			AffinityEscapes:     m.affinityEscapes.Load(),
-			AffinityRotations:   m.affinityRotations.Load(),
 			PoolResets:          m.poolResets.Load(),
 		},
 		LastPoolResetAt: lastReset,

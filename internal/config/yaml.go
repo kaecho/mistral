@@ -71,11 +71,7 @@ func ParseSettings(configYAML []byte) Settings {
 			}
 		case "first-byte-retries", "first_byte_retries":
 			if n, ok := scalarInt(val); ok {
-				current.FirstByteRetries = abi.ClampInt(n, 0, 1)
-			}
-		case "affinity-rotate-on-timeout", "affinity_rotate_on_timeout":
-			if b, ok := scalarBool(val); ok {
-				current.AffinityRotateOnTimeout = b
+				current.FirstByteRetries = abi.ClampInt(n, 0, 3)
 			}
 		case "h2-ping-interval-seconds", "h2_ping_interval_seconds":
 			if n, ok := scalarInt(val); ok {
@@ -364,25 +360,26 @@ func ReplacePluginBlock(configRaw []byte, s Settings) ([]byte, error) {
 }
 
 var managedPluginKeys = map[string]bool{
-	"enabled":                    true,
-	"priority":                   true,
-	"base-url":                   true,
-	"base_url":                   true,
-	"console-url":                true,
-	"console_url":                true,
-	"endpoint":                   true,
-	"routing-strategy":           true,
-	"routing_strategy":           true,
-	"api-key":                    true,
-	"api_key":                    true,
-	"log-retention":              true,
-	"log_retention":              true,
-	"stream-idle-seconds":        true,
-	"stream_idle_seconds":        true,
-	"first-byte-seconds":         true,
-	"first_byte_seconds":         true,
-	"first-byte-retries":         true,
-	"first_byte_retries":         true,
+	"enabled":             true,
+	"priority":            true,
+	"base-url":            true,
+	"base_url":            true,
+	"console-url":         true,
+	"console_url":         true,
+	"endpoint":            true,
+	"routing-strategy":    true,
+	"routing_strategy":    true,
+	"api-key":             true,
+	"api_key":             true,
+	"log-retention":       true,
+	"log_retention":       true,
+	"stream-idle-seconds": true,
+	"stream_idle_seconds": true,
+	"first-byte-seconds":  true,
+	"first_byte_seconds":  true,
+	"first-byte-retries":  true,
+	"first_byte_retries":  true,
+	// Legacy v0.8.0/v0.8.1 keys silently ignored on load and stripped on save.
 	"affinity-rotate-on-timeout": true,
 	"affinity_rotate_on_timeout": true,
 	"h2-ping-interval-seconds":   true,
@@ -438,7 +435,6 @@ func buildPluginMappingNode(s Settings, existing *yaml.Node) *yaml.Node {
 	appendKV(mapping, "stream-idle-seconds", intNode(s.StreamIdleSeconds))
 	appendKV(mapping, "first-byte-seconds", intNode(s.FirstByteSeconds))
 	appendKV(mapping, "first-byte-retries", intNode(s.FirstByteRetries))
-	appendKV(mapping, "affinity-rotate-on-timeout", boolNode(s.AffinityRotateOnTimeout))
 	appendKV(mapping, "h2-ping-interval-seconds", intNode(s.H2PingIntervalSeconds))
 	appendKV(mapping, "idle-conn-timeout-seconds", intNode(s.IdleConnTimeoutSeconds))
 	appendKV(mapping, "failover", boolNode(s.Failover))

@@ -19,7 +19,7 @@ func TestStoreFilteringAnalyticsPercentilesAndClear(t *testing.T) {
 	entries := []RequestLog{
 		{Model: "m1", Upstream: "u1", Credential: "s1", Status: 200, TTFBMs: 100, DurationMs: 500, Stream: true, Billing: "vibe", PromptTokens: 1000, CachedTokens: 800, CompletionTokens: 100, Protocol: "HTTP/2.0", ReusedConn: &reusedTrue},
 		{Model: "m1", Upstream: "u1", Credential: "s1", Status: 200, TTFBMs: 200, DurationMs: 700, Stream: true, Billing: "vibe", PromptTokens: 1000, CachedTokens: 900, CompletionTokens: 100, Protocol: "HTTP/2.0", ReusedConn: &reusedTrue},
-		{Model: "m2", Upstream: "u2", Credential: "s2", Status: 504, TTFBMs: 0, DurationMs: 60000, Stream: true, Billing: "", Error: "upstream first byte timeout", ReusedConn: &reusedFalse, AffinityDropped: true},
+		{Model: "m2", Upstream: "u2", Credential: "s2", Status: 504, TTFBMs: 0, DurationMs: 180000, Attempts: 4, Stream: true, Billing: "", Error: "upstream first byte timeout", ReusedConn: &reusedFalse, RetryReasons: []string{"att1:first_byte_timeout@45012ms", "att2:http_502@1200ms", "att3:first_byte_timeout@45005ms"}},
 		{Model: "m1", Upstream: "u1", Credential: "s1", Status: 499, TTFBMs: 400, DurationMs: 1000, Stream: true, Billing: "vibe", Error: "downstream stream closed"},
 		{Model: "m1", Upstream: "u1", Credential: "s1", Status: 400, TTFBMs: 50, DurationMs: 50, Stream: false, Billing: "", Error: "bad input"},
 		{Model: "m1", Upstream: "u1", Credential: "s1", Status: 200, TTFBMs: 90, DurationMs: 120, Stream: false, Billing: "vibe", Probe: true},
@@ -60,10 +60,10 @@ func TestStoreFilteringAnalyticsPercentilesAndClear(t *testing.T) {
 		t.Fatalf("filters_available = %#v", res.FiltersAvailable)
 	}
 
-	// Filtered: status_class=504, billing=api, include_probes=false.
+	// Filtered: status_class=504, billing=api, include_probes=false, plus query matching retry_reasons.
 	noProbes := false
-	res504 := store.Query(LogFilter{StatusClass: "504", Billing: "api", IncludeProbes: &noProbes, Query: "first byte"})
-	if res504.TotalMatched != 1 || len(res504.Logs) != 1 || res504.Logs[0].Status != 504 || !res504.Logs[0].AffinityDropped {
+	res504 := store.Query(LogFilter{StatusClass: "504", Billing: "api", IncludeProbes: &noProbes, Query: "http_502"})
+	if res504.TotalMatched != 1 || len(res504.Logs) != 1 || res504.Logs[0].Status != 504 || len(res504.Logs[0].RetryReasons) != 3 || res504.Logs[0].RetryReasons[0] != "att1:first_byte_timeout@45012ms" {
 		t.Fatalf("504 filter = %#v", res504)
 	}
 

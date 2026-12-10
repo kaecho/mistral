@@ -111,32 +111,65 @@ models:
 		if got.Endpoint != EndpointNative {
 			t.Fatalf("endpoint = %q", got.Endpoint)
 		}
-		if got.StreamIdleSeconds != DefaultStreamIdleSeconds || got.FirstByteSeconds != DefaultFirstByteSeconds {
-			t.Fatalf("defaults lost: idle=%d fb=%d", got.StreamIdleSeconds, got.FirstByteSeconds)
+		if got.StreamIdleSeconds != DefaultStreamIdleSeconds || got.FirstByteSeconds != DefaultFirstByteSeconds || got.FirstByteRetries != DefaultFirstByteRetries {
+			t.Fatalf("defaults lost: idle=%d fb=%d retries=%d", got.StreamIdleSeconds, got.FirstByteSeconds, got.FirstByteRetries)
+		}
+		if got.StreamIdleSeconds != 180 || got.FirstByteSeconds != 45 || got.FirstByteRetries != 3 {
+			t.Fatalf("v0.8.2 defaults mismatch: idle=%d fb=%d retries=%d, want 180/45/3", got.StreamIdleSeconds, got.FirstByteSeconds, got.FirstByteRetries)
 		}
 		if got.H2PingIntervalSeconds != DefaultH2PingIntervalSeconds || got.IdleConnTimeoutSeconds != DefaultIdleConnTimeoutSeconds {
 			t.Fatalf("transport defaults lost: h2=%d idleConn=%d", got.H2PingIntervalSeconds, got.IdleConnTimeoutSeconds)
 		}
-		if got.AffinityRotateOnTimeout {
-			t.Fatal("affinity-rotate-on-timeout must default to false when omitted")
-		}
 	})
 
-	t.Run("affinity_rotate_on_timeout_parsing", func(t *testing.T) {
+	t.Run("first_byte_retries_clamps_0_to_3", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
 			yaml string
-			want bool
+			want int
 		}{
-			{yaml: "enabled: true\n", want: false},
-			{yaml: "enabled: true\naffinity-rotate-on-timeout: true # rotate on 504\n", want: true},
-			{yaml: "enabled: true\naffinity_rotate_on_timeout: true\n", want: true},
-			{yaml: "enabled: true\naffinity-rotate-on-timeout: false\n", want: false},
+			{yaml: "enabled: true\n", want: DefaultFirstByteRetries},
+			{yaml: "enabled: true\nfirst-byte-retries: 0\n", want: 0},
+			{yaml: "enabled: true\nfirst-byte-retries: 2\n", want: 2},
+			{yaml: "enabled: true\nfirst-byte-retries: 3\n", want: 3},
+			{yaml: "enabled: true\nfirst-byte-retries: 9\n", want: 3},
+			{yaml: "enabled: true\nfirst-byte-retries: -2\n", want: 0},
 		} {
 			got := ParseSettings([]byte(tc.yaml))
-			if got.AffinityRotateOnTimeout != tc.want {
-				t.Fatalf("ParseSettings(%q).AffinityRotateOnTimeout = %v, want %v", tc.yaml, got.AffinityRotateOnTimeout, tc.want)
+			if got.FirstByteRetries != tc.want {
+				t.Fatalf("ParseSettings(%q).FirstByteRetries = %d, want %d", tc.yaml, got.FirstByteRetries, tc.want)
 			}
+		}
+	})
+
+	t.Run("legacy_affinity_rotate_on_timeout_silently_ignored_and_stripped", func(t *testing.T) {
+		t.Parallel()
+		legacyDoc := `plugins:
+  configs:
+    mistral:
+      enabled: true
+      priority: 100
+      base-url: "https://api.mistral.ai/v1"
+      first-byte-seconds: 45
+      first-byte-retries: 3
+      affinity-rotate-on-timeout: true
+      affinity_rotate_on_timeout: false
+      custom-user-field: "keep-me"
+`
+		got := ParseSettings([]byte(legacyDoc))
+		if got.FirstByteSeconds != 45 || got.FirstByteRetries != 3 || got.StreamIdleSeconds != 180 {
+			t.Fatalf("parsed legacy settings = %#v", got)
+		}
+		updated, err := ReplacePluginBlock([]byte(legacyDoc), got)
+		if err != nil {
+			t.Fatalf("ReplacePluginBlock: %v", err)
+		}
+		text := string(updated)
+		if strings.Contains(text, "affinity-rotate-on-timeout") || strings.Contains(text, "affinity_rotate_on_timeout") {
+			t.Fatalf("legacy affinity-rotate-on-timeout survived save:\n%s", text)
+		}
+		if !strings.Contains(text, "custom-user-field") || !strings.Contains(text, "keep-me") {
+			t.Fatalf("custom user field lost:\n%s", text)
 		}
 	})
 }
@@ -185,8 +218,7 @@ credential-concurrency:
 
 	next := DefaultSettings()
 	next.RoutingStrategy = RoutingRoundRobin
-	next.FirstByteRetries = 1
-	next.AffinityRotateOnTimeout = true
+	next.FirstByteRetries = 3
 	next.H2PingIntervalSeconds = 20
 	next.IdleConnTimeoutSeconds = 30
 	next.Credentials = []Credential{{
@@ -216,8 +248,7 @@ credential-concurrency:
 				"cleanup-interval: 5s",
 				"other:",
 				"routing-strategy:",
-				"first-byte-retries: 1",
-				"affinity-rotate-on-timeout: true",
+				"first-byte-retries: 3",
 				"h2-ping-interval-seconds: 20",
 				"idle-conn-timeout-seconds: 30",
 			} {
@@ -231,7 +262,7 @@ credential-concurrency:
 			if len(reparsed.Credentials) != 1 || reparsed.Credentials[0].Label != `C:\keys\ "prod"` || reparsed.Credentials[0].APIKey != "mstrl_new_key" {
 				t.Fatalf("reparsed credentials = %#v", reparsed.Credentials)
 			}
-			if reparsed.RoutingStrategy != RoutingRoundRobin || reparsed.FirstByteRetries != 1 || !reparsed.AffinityRotateOnTimeout {
+			if reparsed.RoutingStrategy != RoutingRoundRobin || reparsed.FirstByteRetries != 3 {
 				t.Fatalf("reparsed settings = %#v", reparsed)
 			}
 		})
@@ -327,32 +358,45 @@ func TestChatEndpointSelection(t *testing.T) {
 func TestValidateAndRedactedExport(t *testing.T) {
 	t.Parallel()
 	s := DefaultSettings()
-	s.FirstByteRetries = 2
+	s.FirstByteRetries = 4
 	if res := Validate(s); res.Valid {
-		t.Fatal("expected first_byte_retries=2 to fail validation")
+		t.Fatal("expected first_byte_retries=4 to fail validation")
+	}
+	s.FirstByteRetries = -1
+	if res := Validate(s); res.Valid {
+		t.Fatal("expected first_byte_retries=-1 to fail validation")
 	}
 
-	s.FirstByteRetries = 1
+	s.FirstByteRetries = 3
 	s.FirstByteSeconds = 120
-	s.AffinityRotateOnTimeout = true
+	s.IgnoreProxy = true
 	s.Credentials = []Credential{{ID: "s1", Label: "Prod", APIKey: "mstrl_super_secret_9876"}}
 	res := Validate(s)
 	if !res.Valid {
 		t.Fatalf("unexpected validation errors: %v", res.Errors)
 	}
-	if len(res.Warnings) == 0 {
-		t.Fatal("expected warning when first_byte_retries=1 with first_byte_seconds=120")
-	}
-	foundRotateWarn := false
 	for _, w := range res.Warnings {
-		if strings.Contains(w, "affinity-rotate-on-timeout") {
-			foundRotateWarn = true
+		if strings.Contains(w, "1 and 150") {
+			t.Fatalf("unexpected >150s warning when first_byte_seconds=120: %v", res.Warnings)
 		}
 	}
-	if !foundRotateWarn {
-		t.Fatalf("expected affinity-rotate-on-timeout warning when ignore-proxy=false, got: %v", res.Warnings)
+
+	s.FirstByteSeconds = 160
+	resHigh := Validate(s)
+	if !resHigh.Valid {
+		t.Fatalf("unexpected validation errors for 160s: %v", resHigh.Errors)
+	}
+	foundBudgetWarn := false
+	for _, w := range resHigh.Warnings {
+		if strings.Contains(w, "1 and 150") {
+			foundBudgetWarn = true
+		}
+	}
+	if !foundBudgetWarn {
+		t.Fatalf("expected warning when first_byte_retries=3 with first_byte_seconds=160, got: %v", resHigh.Warnings)
 	}
 
+	s.FirstByteSeconds = 45
 	for _, format := range []string{"yaml", "json"} {
 		exp, err := Export(s, format, "/etc/cpa/config.yaml")
 		if err != nil {
@@ -364,16 +408,22 @@ func TestValidateAndRedactedExport(t *testing.T) {
 		if !strings.Contains(exp.Content, "****9876") {
 			t.Fatalf("Export(%s) missing masked key:\n%s", format, exp.Content)
 		}
-		if format == "yaml" && !strings.Contains(exp.Content, "affinity-rotate-on-timeout: true") {
-			t.Fatalf("Export(yaml) missing affinity-rotate-on-timeout:\n%s", exp.Content)
+		if strings.Contains(exp.Content, "affinity-rotate-on-timeout") || strings.Contains(exp.Content, "affinity_rotate_on_timeout") {
+			t.Fatalf("Export(%s) must not include removed affinity-rotate-on-timeout:\n%s", format, exp.Content)
+		}
+		if format == "yaml" && !strings.Contains(exp.Content, "first-byte-retries: 3") {
+			t.Fatalf("Export(yaml) missing first-byte-retries:\n%s", exp.Content)
 		}
 		if format == "json" {
 			var parsed map[string]any
 			if err := json.Unmarshal([]byte(exp.Content), &parsed); err != nil {
 				t.Fatalf("Export(json) invalid JSON: %v", err)
 			}
-			if parsed["affinity_rotate_on_timeout"] != true {
-				t.Fatalf("Export(json) affinity_rotate_on_timeout = %v, want true", parsed["affinity_rotate_on_timeout"])
+			if parsed["first_byte_retries"] != float64(3) || parsed["first_byte_seconds"] != float64(45) || parsed["stream_idle_seconds"] != float64(180) {
+				t.Fatalf("Export(json) defaults mismatch: %#v", parsed)
+			}
+			if _, exists := parsed["affinity_rotate_on_timeout"]; exists {
+				t.Fatalf("Export(json) unexpectedly included affinity_rotate_on_timeout")
 			}
 		}
 	}

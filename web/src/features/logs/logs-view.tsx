@@ -30,7 +30,8 @@ import { useI18n } from '../../lib/i18n';
 import type { LogsQuery, LogsResponse, LogStatusFilter, RequestLog } from '../../lib/types';
 
 function csvEscape(value: unknown): string {
-  const str = value === null || value === undefined ? '' : String(value);
+  const normalized = Array.isArray(value) ? value.join('; ') : value;
+  const str = normalized === null || normalized === undefined ? '' : String(normalized);
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -70,8 +71,7 @@ function exportLogsAsCsv(rows: RequestLog[]): string {
     'transport',
     'protocol',
     'reused_conn',
-    'affinity_dropped',
-    'affinity_epoch',
+    'retry_reasons',
     'upstream_request_id',
     'error',
   ];
@@ -603,18 +603,17 @@ export function LogsView() {
                             <Badge tone="accent">Vibe</Badge>
                           ) : null}
                           {item.probe ? <Badge tone="outline">{t('probeTag')}</Badge> : null}
-                          {item.affinity_dropped ? (
-                            <Badge tone="warn">{t('escapedTag')}</Badge>
-                          ) : null}
-                          {item.affinity_epoch && item.affinity_epoch > 0 ? (
-                            <Badge tone="accent">
-                              {t('affinityEpochTag', { n: item.affinity_epoch })}
-                            </Badge>
-                          ) : null}
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono tabular-nums text-[var(--text-secondary)]">
-                        {item.attempts || 1}
+                      <td
+                        title={item.retry_reasons?.join(' → ') || undefined}
+                        className="py-2.5 px-2 text-right font-mono tabular-nums text-[var(--text-secondary)]"
+                      >
+                        {(item.attempts ?? 1) > 1 ? (
+                          <Badge tone="warn">{item.attempts}</Badge>
+                        ) : (
+                          item.attempts || 1
+                        )}
                       </td>
                       <td
                         className={cn(

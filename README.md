@@ -18,7 +18,7 @@ Connect Mistral to CLIProxyAPI (CPA). Clients keep using CPA's address and key.
 - Accepts OpenAI Chat Completions, Responses, Claude, and Gemini requests in a single-pass JSON pipeline and converts them to Mistral chat completions (using the `/openai/v1` compatibility facade by default, including tools, `tool_choice`, multimodal images, and top-level `thinking` sanitization).
 - Rewrites Mistral thinking blocks into `reasoning_content` so CPA translates thinking cleanly for OpenAI, Claude, Responses, and Gemini clients.
 - Manages multiple Mistral API keys with `priority` or `round-robin` tier scheduling, automatic failover (including `402 Payment Required`), exponential cooldown, and zero-config-write cooldown resets.
-- Hardens direct HTTP/2 connections with Go 1.26 `HTTP2Config` PING health checks, tightened TCP keepalive, Linux `TCP_USER_TIMEOUT`, `httptrace` observability, opt-in bounded first-byte retry with sticky-pod `x-affinity` escape, and opt-in session-level `x-affinity` epoch rotation on first-byte timeout.
+- Hardens direct HTTP/2 connections with Go 1.26 `HTTP2Config` PING health checks, tightened TCP keepalive, Linux `TCP_USER_TIMEOUT`, `httptrace` observability, per-attempt `retry_reasons` telemetry, and bounded fresh-connection first-byte retries (`0..3`, default `3`) preserving `x-affinity` for warm KV cache hits.
 - Maintains a stable `prompt_cache_key` and `x-affinity` routing header from the client or conversation root so multi-turn agent loops and compaction replays keep hitting warm KV caches.
 - Monitors included monthly allowances (`/billing/subscription`, `/billing/budget`, `/api/vibe/whoami`), displays both API and Vibe Code budgets, dynamically follows `vibe-billing` to pause exhausted keys, and resumes them automatically at `reset_at`.
 - Ships a single-file embedded React + TypeScript web console (light/dark, bilingual EN/中文) with Overview KPIs, Credential & Quota management, Upstream Model Discovery & Interactive Playground, Server-side Log Search/Filtering/Inspector Drawer, Transport Diagnostics & multi-endpoint connectivity probes, and redacted Config Export/Validation.
@@ -72,10 +72,9 @@ plugins:
       endpoint: "auto"
       routing-strategy: "priority"
       log-retention: 200
-      stream-idle-seconds: 300
-      first-byte-seconds: 300
-      first-byte-retries: 0
-      affinity-rotate-on-timeout: false
+      stream-idle-seconds: 180
+      first-byte-seconds: 45
+      first-byte-retries: 3
       h2-ping-interval-seconds: 15
       idle-conn-timeout-seconds: 45
       failover: true
@@ -106,10 +105,9 @@ plugins:
 | `endpoint` | `auto` | `auto`, `openai`, or `native`. `auto` uses `/openai/v1/chat/completions` on the official host and `/chat/completions` on custom hosts. |
 | `routing-strategy` | `priority` | `priority` (strict descending priority) or `round-robin` (rotates evenly across equal-priority healthy keys). |
 | `log-retention` | `200` | Number of entries kept in `requests.jsonl` (`10` to `5000`). |
-| `stream-idle-seconds` | `300` | Stream silence cutoff after model output stops (`0` to `3600`, `0` disables). Keep-alive comments do not reset this timer. |
-| `first-byte-seconds` | `300` | Direct-mode response-header budget (`0` to `900`, `0` disables). Applies to both streaming and non-streaming direct requests when `ignore-proxy` is enabled. |
-| `first-byte-retries` | `0` | Opt-in retry (`0` or `1`) on first-byte timeout when `1 <= first-byte-seconds <= 90` and downstream is alive. Retries on a fresh connection escaping the wedged sticky pod (omits `x-affinity` by default, or uses the rotated epoch key when `affinity-rotate-on-timeout` is enabled). |
-| `affinity-rotate-on-timeout` | `false` | Opt-in session-level `x-affinity` epoch rotation on `504` first-byte timeout (in-memory 30m TTL, max 1024 sessions, zero disk I/O). Increments the session epoch so retries and subsequent turns migrate onto a healthy inference pod and align matching `prompt_cache_key` values. Trade-off: one cold KV-cache prefill (~2–4s) on the migration turn before regaining high cache hit rates on the new pod. |
+| `stream-idle-seconds` | `180` | Stream silence cutoff after model output stops (`0` to `3600`, `0` disables). Keep-alive comments do not reset this timer. |
+| `first-byte-seconds` | `45` | Direct-mode response-header budget (`0` to `900`, `0` disables). Applies to both streaming and non-streaming direct requests when `ignore-proxy` is enabled. |
+| `first-byte-retries` | `3` | Retry count (`0` to `3`) on first-byte timeout while downstream is alive and `elapsed + first-byte-seconds <= 300s`. Cancels the stalled stream and retries immediately on a fresh connection while preserving `x-affinity` and `prompt_cache_key` for ~99.9% KV cache hit. |
 | `h2-ping-interval-seconds` | `15` | Direct HTTP/2 PING health-check interval (`0` to `300`, `0` disables). Detects dead sockets within `interval + 10s`. |
 | `idle-conn-timeout-seconds` | `45` | Direct HTTP idle connection pool timeout (`0` to `600`, `0` disables). |
 | `failover` | `true` | Move to the next credential on `401`, `402`, `403`, `408`, `425`, `429`, `5xx`, or transport errors. |
@@ -136,10 +134,10 @@ plugins:
 Direct mode (`ignore-proxy: true`) runs on a hardened Go 1.26 HTTP/2 pool:
 - **Dead-socket detection**: `HTTP2Config.SendPingTimeout` (`15s` default) + `PingTimeout` (`10s`) + `WriteByteTimeout` (`30s`) + TCP keepalive (`15s/5s×3`) + Linux `TCP_USER_TIMEOUT` (`25s`).
 - **Two independent timeout budgets**:
-  - `first-byte-seconds` bounds waiting for response headers. When a sticky pod wedges and `first-byte-retries: 1` is enabled (with `first-byte-seconds <= 90`), the plugin retries once on a fresh connection with `x-affinity` omitted (or rotated to a new epoch if `affinity-rotate-on-timeout: true`). Enabling `affinity-rotate-on-timeout: true` (default `false`) tracks a 30-minute in-memory epoch per session (bounded to 1024 entries): any first-byte timeout increments the epoch even when `first-byte-retries: 0`, migrating the retry and subsequent turns onto a healthy pod at the cost of one ~2–4s cold KV-cache prefill before cache hits stabilize on the new pod. Exhausted first-byte timeouts return `request_scoped` `504` with zero credential cooldown.
-  - `stream-idle-seconds` bounds silence between actual model output frames (both OpenAI string deltas and native Mistral `[]any` thinking/text blocks; keep-alive comments never reset the timer). Idle cutoffs return `504` and emit a terminating SSE error event + `[DONE]`.
+  - `first-byte-seconds` (default `45s`) bounds waiting for response headers. When a request hits an upstream blackhole, `first-byte-retries` (default `3`, `0..3`) cancels the stalled request and retries immediately on a freshly dialed connection (without resetting shared HTTP/2 pools) while preserving `x-affinity` and `prompt_cache_key` so retries recover in ~2–6s at ~99.9% KV cache hit. Retries are bounded by a 300s total pre-first-byte budget and stop immediately if downstream disconnects. All retries (`attempt > 0`, including transient 5xx/RST retries) dial a fresh connection, while transient retries keep backoff and `upstream_retries` accounting separate from immediate `first_byte_retries`. Exhausted first-byte timeouts return `request_scoped` `504` with zero credential cooldown. Legacy `affinity-rotate-on-timeout` keys from `v0.8.0`/`v0.8.1` configs are silently ignored on load and cleanly removed on save.
+  - `stream-idle-seconds` (default `180s`) bounds silence between actual model output frames (both OpenAI string deltas and native Mistral `[]any` thinking/text blocks; keep-alive comments never reset the timer). Idle cutoffs return `504` and emit a terminating SSE error event + `[DONE]`.
 - **Downstream cancellation**: On CPA schema v11+, `host.context.done` polling cancels abandoned direct requests immediately and logs `499`.
-- **Diagnostics & Inspector**: Every direct request records `httptrace` timings (`reused_conn`, `conn_idle_ms`, `dial_ms`, `wrote_request_ms`, `remote_addr`, `protocol`, `upstream_request_id`, `affinity_dropped`, `affinity_epoch`) in `requests.jsonl` and exposes live counters (`affinity_rotations`, `active_affinity_rotations`, etc.), **Reset Idle Connections**, and parallel endpoint probes (`/models`, `/billing/budget`, `/api/vibe/whoami`) in the console **Diagnostics** tab.
+- **Diagnostics & Inspector**: Every direct request records `httptrace` timings (`reused_conn`, `conn_idle_ms`, `dial_ms`, `wrote_request_ms`, `remote_addr`, `protocol`, `upstream_request_id`) and per-attempt `retry_reasons` (`att1:first_byte_timeout@45012ms`, `att2:http_502@1240ms`, etc.) in `requests.jsonl`, displayed in the Inspector Drawer's **Retry History** panel alongside live counters (`first_byte_retries`, `upstream_retries`, etc.), **Reset Idle Connections**, and parallel endpoint probes (`/models`, `/billing/budget`, `/api/vibe/whoami`) in the console **Diagnostics** tab.
 
 ## Build from Source
 

@@ -410,12 +410,9 @@ export function OverviewView() {
                         <div className="flex items-center gap-1.5">
                           <Badge tone={getStatusTone(item.status)}>{item.status}</Badge>
                           {item.probe ? <Badge tone="outline">{t('probeTag')}</Badge> : null}
-                          {item.affinity_dropped ? (
-                            <Badge tone="warn">{t('escapedTag')}</Badge>
-                          ) : null}
-                          {item.affinity_epoch && item.affinity_epoch > 0 ? (
-                            <Badge tone="accent">
-                              {t('affinityEpochTag', { n: item.affinity_epoch })}
+                          {(item.attempts ?? 1) > 1 ? (
+                            <Badge tone="warn">
+                              {t('retriedTag', { n: (item.attempts ?? 1) - 1 })}
                             </Badge>
                           ) : null}
                         </div>
@@ -572,14 +569,10 @@ export function OverviewView() {
               label={t('fieldFirstByte')}
               value={
                 data.first_byte_seconds > 0
-                  ? `${data.first_byte_seconds}s (retry ${data.first_byte_retries ?? 0})`
+                  ? `${data.first_byte_seconds}s (retry ${data.first_byte_retries ?? 3})`
                   : t('disabledText')
               }
               mono
-            />
-            <FactRow
-              label={t('diagAffinityRotation')}
-              value={data.affinity_rotate_on_timeout ? t('enabledText') : t('disabledText')}
             />
             <FactRow
               label={t('fieldStreamIdle')}

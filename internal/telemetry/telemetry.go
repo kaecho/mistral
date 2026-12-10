@@ -43,19 +43,18 @@ type RequestLog struct {
 	Probe               bool    `json:"probe,omitempty"`
 	Error               string  `json:"error,omitempty"`
 
-	// Additive v0.8.0 observability & httptrace fields.
-	Endpoint          string `json:"endpoint,omitempty"`
-	Transport         string `json:"transport,omitempty"`
-	Protocol          string `json:"protocol,omitempty"`
-	ReusedConn        *bool  `json:"reused_conn,omitempty"`
-	ConnIdleMs        int64  `json:"conn_idle_ms,omitempty"`
-	DialMs            int64  `json:"dial_ms,omitempty"`
-	WroteRequestMs    int64  `json:"wrote_request_ms,omitempty"`
-	RemoteAddr        string `json:"remote_addr,omitempty"`
-	UpstreamRequestID string `json:"upstream_request_id,omitempty"`
-	AffinityDropped   bool   `json:"affinity_dropped,omitempty"`
-	AffinityEpoch     int    `json:"affinity_epoch,omitempty"`
-	ReasoningTokens   int64  `json:"reasoning_tokens,omitempty"`
+	// Additive v0.8+ observability & httptrace fields.
+	Endpoint          string   `json:"endpoint,omitempty"`
+	Transport         string   `json:"transport,omitempty"`
+	Protocol          string   `json:"protocol,omitempty"`
+	ReusedConn        *bool    `json:"reused_conn,omitempty"`
+	ConnIdleMs        int64    `json:"conn_idle_ms,omitempty"`
+	DialMs            int64    `json:"dial_ms,omitempty"`
+	WroteRequestMs    int64    `json:"wrote_request_ms,omitempty"`
+	RemoteAddr        string   `json:"remote_addr,omitempty"`
+	UpstreamRequestID string   `json:"upstream_request_id,omitempty"`
+	RetryReasons      []string `json:"retry_reasons,omitempty"`
+	ReasoningTokens   int64    `json:"reasoning_tokens,omitempty"`
 }
 
 // ApplyUsage populates token counts, throughput, and cache hit rate on entry.
@@ -442,6 +441,11 @@ func matchesQuery(entry RequestLog, q string) bool {
 		entry.Transport,
 	} {
 		if field != "" && strings.Contains(strings.ToLower(field), q) {
+			return true
+		}
+	}
+	for _, reason := range entry.RetryReasons {
+		if reason != "" && strings.Contains(strings.ToLower(reason), q) {
 			return true
 		}
 	}

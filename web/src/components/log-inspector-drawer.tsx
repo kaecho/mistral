@@ -112,9 +112,8 @@ export function LogInspectorDrawer() {
                 {entry.billing.toUpperCase()}
               </Badge>
             ) : null}
-            {entry.affinity_dropped ? <Badge tone="warn">{t('escapedTag')}</Badge> : null}
-            {entry.affinity_epoch && entry.affinity_epoch > 0 ? (
-              <Badge tone="accent">{t('affinityEpochTag', { n: entry.affinity_epoch })}</Badge>
+            {(entry.attempts ?? 1) > 1 ? (
+              <Badge tone="warn">{t('retriedTag', { n: (entry.attempts ?? 1) - 1 })}</Badge>
             ) : null}
           </div>
 
@@ -139,6 +138,48 @@ export function LogInspectorDrawer() {
               >
                 {entry.error}
               </pre>
+            </section>
+          ) : null}
+
+          {entry.retry_reasons && entry.retry_reasons.length > 0 ? (
+            <section className="rounded-lg border border-[var(--status-warn-border)] bg-[var(--status-warn-bg)]/45 px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                  {t('inspectorSectionRetries')}
+                </h3>
+                <Badge tone="warn">
+                  {t('inspectorRetriesCount', { n: entry.retry_reasons.length })}
+                </Badge>
+              </div>
+              <ol className="mt-2 space-y-1.5">
+                {entry.retry_reasons.map((reason, idx) => {
+                  const durMatch = /@(\d+)ms$/.exec(reason);
+                  const durMs = durMatch ? Number(durMatch[1]) : null;
+                  return (
+                    <li
+                      key={`${idx}-${reason}`}
+                      className="flex items-center justify-between gap-3 rounded-md border border-[var(--status-warn-border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="shrink-0 rounded bg-[var(--status-warn-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-warn)] tabular-nums">
+                          #{idx + 1}
+                        </span>
+                        <span
+                          translate="no"
+                          className="min-w-0 font-mono text-[11px] text-[var(--text-primary)] break-all"
+                        >
+                          {reason}
+                        </span>
+                      </div>
+                      {durMs !== null ? (
+                        <span className="shrink-0 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                          {formatDurationMs(durMs)}
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
             </section>
           ) : null}
 
@@ -314,19 +355,6 @@ export function LogInspectorDrawer() {
                 value={entry.prefix_hash || '—'}
                 mono
                 noTranslate
-              />
-              <DetailRow
-                label={t('fieldAffinityDropped')}
-                value={entry.affinity_dropped ? t('yes') : t('no')}
-              />
-              <DetailRow
-                label={t('fieldAffinityEpoch')}
-                value={
-                  entry.affinity_epoch && entry.affinity_epoch > 0
-                    ? t('affinityEpochTag', { n: entry.affinity_epoch })
-                    : t('affinityEpochBase')
-                }
-                mono
               />
             </dl>
           </section>

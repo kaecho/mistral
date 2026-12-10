@@ -253,8 +253,8 @@ func TestStorePersistBindMountFallbackAndNonFatalBackup(t *testing.T) {
 			}
 
 			_, err := store.Mutate(func(s *Settings) error {
-				s.FirstByteRetries = 1
-				s.AffinityRotateOnTimeout = true
+				s.FirstByteRetries = 2
+				s.FirstByteSeconds = 60
 				return nil
 			})
 			if err != nil {
@@ -269,7 +269,7 @@ func TestStorePersistBindMountFallbackAndNonFatalBackup(t *testing.T) {
 				t.Fatalf("sibling plugin lost:\n%s", string(raw))
 			}
 			parsed := ParseSettings(raw)
-			if parsed.FirstByteRetries != 1 || !parsed.AffinityRotateOnTimeout {
+			if parsed.FirstByteRetries != 2 || parsed.FirstByteSeconds != 60 {
 				t.Fatalf("persisted settings mismatch: %#v", parsed)
 			}
 			if runtime.GOOS != "windows" {

@@ -113,46 +113,52 @@ func TestAdminBatchModelsLogsClearAndDelete(t *testing.T) {
 		t.Fatalf("partial put-settings clobbered omitted fields: %d %#v", st, out)
 	}
 
-	// affinity_rotate_on_timeout defaults to false, supports dry-run validate-config, and persists via put-settings.
+	// Verify v0.8.2 defaults, 0..3 first_byte_retries validation, and removal of legacy affinity_rotate_on_timeout.
 	st, stateOut := call(map[string]any{"action": "state"})
-	if st != 200 || stateOut["affinity_rotate_on_timeout"] != false {
-		t.Fatalf("initial state affinity_rotate_on_timeout = %v, want false", stateOut["affinity_rotate_on_timeout"])
+	if st != 200 || stateOut["first_byte_seconds"] != float64(45) || stateOut["first_byte_retries"] != float64(3) || stateOut["stream_idle_seconds"] != float64(180) {
+		t.Fatalf("initial state defaults mismatch: %d %#v", st, stateOut)
 	}
-	st, valRotate := call(map[string]any{
-		"action":                     "validate-config",
-		"affinity_rotate_on_timeout": true,
-		"ignore_proxy":               false,
-	})
-	if st != 200 || valRotate["valid"] != true {
-		t.Fatalf("validate-config affinity_rotate_on_timeout = %d %#v", st, valRotate)
+	if _, exists := stateOut["affinity_rotate_on_timeout"]; exists {
+		t.Fatalf("removed affinity_rotate_on_timeout present in state: %#v", stateOut)
 	}
-	if cfgStore.Get().AffinityRotateOnTimeout {
-		t.Fatal("validate-config must not mutate persisted AffinityRotateOnTimeout")
+	trMap := stateOut["transport"].(map[string]any)
+	if _, exists := trMap["affinity_rotate_on_timeout"]; exists {
+		t.Fatalf("removed affinity_rotate_on_timeout present in transport diagnostics: %#v", trMap)
 	}
-	st, enabledOut := call(map[string]any{
-		"action":                     "put-settings",
-		"ignore_proxy":               true,
-		"affinity_rotate_on_timeout": true,
-	})
-	if st != 200 || enabledOut["affinity_rotate_on_timeout"] != true {
-		t.Fatalf("put-settings enable affinity_rotate_on_timeout = %d %#v", st, enabledOut)
-	}
-	trMap := enabledOut["transport"].(map[string]any)
-	if trMap["affinity_rotate_on_timeout"] != true || trMap["active_affinity_rotations"] != float64(0) {
-		t.Fatalf("transport diagnostics = %#v", trMap)
+	if _, exists := trMap["active_affinity_rotations"]; exists {
+		t.Fatalf("removed active_affinity_rotations present in transport diagnostics: %#v", trMap)
 	}
 	countersMap := trMap["counters"].(map[string]any)
-	if countersMap["affinity_rotations"] != float64(0) {
-		t.Fatalf("counters = %#v", countersMap)
+	if countersMap["first_byte_retries"] != float64(0) {
+		t.Fatalf("counters missing first_byte_retries=0: %#v", countersMap)
 	}
-	// Partial patch omitting affinity_rotate_on_timeout must preserve true.
+	if _, exists := countersMap["affinity_escapes"]; exists {
+		t.Fatalf("removed affinity_escapes present in counters: %#v", countersMap)
+	}
+	if _, exists := countersMap["affinity_rotations"]; exists {
+		t.Fatalf("removed affinity_rotations present in counters: %#v", countersMap)
+	}
+	// Legacy affinity_rotate_on_timeout in JSON payload is silently ignored; first_byte_retries supports 0..3.
+	st, updatedOut := call(map[string]any{
+		"action":                     "put-settings",
+		"ignore_proxy":               true,
+		"first_byte_retries":         2,
+		"affinity_rotate_on_timeout": true,
+	})
+	if st != 200 || updatedOut["first_byte_retries"] != float64(2) {
+		t.Fatalf("put-settings first_byte_retries=2 = %d %#v", st, updatedOut)
+	}
+	if st, _ := call(map[string]any{"action": "put-settings", "first_byte_retries": 4}); st != 400 {
+		t.Fatalf("put-settings first_byte_retries=4 status = %d, want 400", st)
+	}
+	// Partial patch omitting first_byte_retries must preserve 2.
 	st, preservedOut := call(map[string]any{"action": "put-settings", "failover": true})
-	if st != 200 || preservedOut["affinity_rotate_on_timeout"] != true {
-		t.Fatalf("partial patch clobbered affinity_rotate_on_timeout: %d %#v", st, preservedOut)
+	if st != 200 || preservedOut["first_byte_retries"] != float64(2) {
+		t.Fatalf("partial patch clobbered first_byte_retries: %d %#v", st, preservedOut)
 	}
-	// Explicitly toggle back to false.
-	st, disabledOut := call(map[string]any{"action": "put-settings", "affinity_rotate_on_timeout": false})
-	if st != 200 || disabledOut["affinity_rotate_on_timeout"] != false {
-		t.Fatalf("put-settings disable affinity_rotate_on_timeout = %d %#v", st, disabledOut)
+	// Explicitly set to 0.
+	st, zeroOut := call(map[string]any{"action": "put-settings", "first_byte_retries": 0})
+	if st != 200 || zeroOut["first_byte_retries"] != float64(0) {
+		t.Fatalf("put-settings first_byte_retries=0 = %d %#v", st, zeroOut)
 	}
 }

@@ -148,6 +148,11 @@ export function DiagnosticsView() {
   const poolCounters: CounterSpec[] = counters
     ? [
         {
+          key: 'counterFirstByteRetries',
+          value: counters.first_byte_retries ?? 0,
+          tone: (counters.first_byte_retries ?? 0) > 0 ? 'warn' : 'default',
+        },
+        {
           key: 'counterH2Errors',
           value: counters.h2_errors,
           tone: counters.h2_errors > 0 ? 'bad' : 'default',
@@ -156,12 +161,6 @@ export function DiagnosticsView() {
           key: 'counterH2PingFailures',
           value: counters.h2_ping_failures,
           tone: counters.h2_ping_failures > 0 ? 'warn' : 'default',
-        },
-        { key: 'counterAffinityEscapes', value: counters.affinity_escapes },
-        {
-          key: 'counterAffinityRotations',
-          value: counters.affinity_rotations ?? 0,
-          tone: (counters.affinity_rotations ?? 0) > 0 ? 'warn' : 'default',
         },
         { key: 'counterPoolResets', value: counters.pool_resets },
       ]
@@ -238,12 +237,6 @@ export function DiagnosticsView() {
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--text-muted)]">{t('diagAffinityRotation')}</span>
-                    <Badge tone={diag.affinity_rotate_on_timeout ? 'accent' : 'neutral'}>
-                      {diag.affinity_rotate_on_timeout ? t('enabledText') : t('disabledText')}
-                    </Badge>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
                     <span className="text-[var(--text-muted)]">{t('fieldStreamIdle')}</span>
                     <span className="font-mono font-medium tabular-nums">
                       {diag.stream_idle_seconds > 0 ? `${diag.stream_idle_seconds}s` : t('disabledText')}
@@ -266,12 +259,6 @@ export function DiagnosticsView() {
                       {diag.idle_conn_timeout_seconds > 0
                         ? `${diag.idle_conn_timeout_seconds}s`
                         : t('disabledText')}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--text-muted)]">{t('diagActiveRotatedSessions')}</span>
-                    <span className="font-mono font-medium tabular-nums">
-                      {formatNumber(diag.active_affinity_rotations ?? 0, locale)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
@@ -320,7 +307,7 @@ export function DiagnosticsView() {
               {[
                 { items: trafficCounters, cols: 'grid-cols-2 sm:grid-cols-4' },
                 { items: timeoutCounters, cols: 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' },
-                { items: poolCounters, cols: 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' },
+                { items: poolCounters, cols: 'grid-cols-2 sm:grid-cols-4' },
               ].map((band, bIdx) => (
                 <div
                   key={bIdx}
