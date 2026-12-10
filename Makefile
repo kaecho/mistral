@@ -8,6 +8,7 @@ LIB_OUT := $(DIST_DIR)/mistral.$(LIB_EXT)
 ui:
 	pnpm --dir web install --frozen-lockfile
 	pnpm --dir web build
+	pnpm --dir web verify:singlefile
 	cp web/dist/index.html internal/webui/assets/index.html
 
 build:

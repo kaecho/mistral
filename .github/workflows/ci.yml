@@ -15,6 +15,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
+        with:
+          version: 11
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -29,14 +31,7 @@ jobs:
       - name: Build single-file console bundle
         run: pnpm --dir web build
       - name: Verify single-file bundle is self-contained
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -s web/dist/index.html
-          if grep -Eiq '(<script[^>]+src=|<link[^>]+href=|@import\s+url\()["'\'']?https?://' web/dist/index.html; then
-            echo "ERROR: web/dist/index.html references external http(s) assets"
-            exit 1
-          fi
+        run: pnpm --dir web verify:singlefile
       - uses: actions/upload-artifact@v4
         with:
           name: webui-bundle

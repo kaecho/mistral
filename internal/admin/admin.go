@@ -208,11 +208,11 @@ type adminRequest struct {
 	Priority               *int         `json:"priority"`
 	UpstreamID             string       `json:"upstream_id"`
 	Reasoning              *string      `json:"reasoning"`
-	BaseURL                string       `json:"base_url"`
+	BaseURL                *string      `json:"base_url"`
 	ConsoleURL             *string      `json:"console_url"`
 	Endpoint               string       `json:"endpoint"`
 	RoutingStrategy        *string      `json:"routing_strategy"`
-	LogRetention           int          `json:"log_retention"`
+	LogRetention           *int         `json:"log_retention"`
 	StreamIdleSeconds      *int         `json:"stream_idle_seconds"`
 	FirstByteSeconds       *int         `json:"first_byte_seconds"`
 	FirstByteRetries       *int         `json:"first_byte_retries"`
@@ -484,8 +484,8 @@ func mapMutateError(err error) (int, []byte) {
 }
 
 func applySettingsPatch(next *config.Settings, req adminRequest) {
-	if value := strings.TrimSpace(req.BaseURL); value != "" {
-		next.BaseURL = strings.TrimRight(value, "/")
+	if req.BaseURL != nil {
+		next.BaseURL = strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
 	}
 	if req.ConsoleURL != nil {
 		next.ConsoleURL = strings.TrimRight(strings.TrimSpace(*req.ConsoleURL), "/")
@@ -496,8 +496,8 @@ func applySettingsPatch(next *config.Settings, req adminRequest) {
 	if req.RoutingStrategy != nil {
 		next.RoutingStrategy = strings.ToLower(strings.TrimSpace(*req.RoutingStrategy))
 	}
-	if req.LogRetention > 0 {
-		next.LogRetention = req.LogRetention
+	if req.LogRetention != nil {
+		next.LogRetention = *req.LogRetention
 	}
 	if req.StreamIdleSeconds != nil {
 		next.StreamIdleSeconds = *req.StreamIdleSeconds

@@ -208,6 +208,66 @@ func TestExecuteFirstByteRetryFreshConnAndAffinityEscape(t *testing.T) {
 			t.Fatalf("attempts = %d, want 1 (must not retry when first_byte_seconds > 90)", count.Load())
 		}
 	})
+
+	t.Run("failover_after_first_byte_retry_resets_affinity_dropped", func(t *testing.T) {
+		t.Parallel()
+		var attempts []transport.StreamOptions
+		rt, _ := newTestRuntime(t, Options{
+			StreamFunc: func(opts transport.StreamOptions) (int, transport.TraceInfo, error) {
+				attempts = append(attempts, opts)
+				switch len(attempts) {
+				case 1:
+					// Cred 0, attempt 0: first-byte timeout -> triggers fresh retry dropping x-affinity.
+					return 0, transport.TraceInfo{}, transport.FirstByteTimeoutError(60 * time.Second)
+				case 2:
+					// Cred 0, attempt 1 (dropped affinity): returns 503 -> breaks inner loop and fails over to Cred 1.
+					return http.StatusServiceUnavailable, transport.TraceInfo{}, errors.New("upstream unavailable")
+				default:
+					// Cred 1, attempt 0: must have x-affinity restored and AffinityDropped == false.
+					if opts.OnLog != nil {
+						opts.Entry.Status = http.StatusOK
+						opts.OnLog(opts.Entry)
+					}
+					return http.StatusOK, transport.TraceInfo{}, nil
+				}
+			},
+		})
+		s := config.DefaultSettings()
+		s.IgnoreProxy = true
+		s.Failover = true
+		s.FirstByteSeconds = 60
+		s.FirstByteRetries = 1
+		s.Credentials = []config.Credential{
+			{ID: "k1", Label: "Key 1", APIKey: "mstrl_k1", Priority: 20},
+			{ID: "k2", Label: "Key 2", APIKey: "mstrl_k2", Priority: 10},
+		}
+		s.Models = []config.ModelAlias{{Client: "m", Upstream: "deepseek-v4-1-flash-1017"}}
+		rt.Config.Set(s)
+
+		req, _ := json.Marshal(map[string]any{
+			"Model":           "m",
+			"SourceFormat":    "openai",
+			"OriginalRequest": []byte(`{"messages":[{"role":"user","content":"hello"}]}`),
+			"Headers":         map[string][]string{"X-Affinity": {"sticky-pod-9ab"}},
+		})
+		raw := rt.HandleMethod("executor.execute_stream", req)
+		var env abi.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil || !env.OK {
+			t.Fatalf("expected failover success, got: %s", raw)
+		}
+		if len(attempts) != 3 {
+			t.Fatalf("attempts = %d, want 3", len(attempts))
+		}
+		if !attempts[1].Entry.AffinityDropped {
+			t.Fatal("cred 0 retry must have AffinityDropped=true")
+		}
+		if attempts[2].Entry.AffinityDropped {
+			t.Fatal("cred 1 failover attempt carried stale AffinityDropped=true from cred 0")
+		}
+		if len(attempts[2].Headers["x-affinity"]) == 0 {
+			t.Fatal("cred 1 failover attempt must retain x-affinity")
+		}
+	})
 }
 
 func TestManagementAPIContractBEndToEnd(t *testing.T) {

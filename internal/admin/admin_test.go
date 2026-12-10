@@ -92,4 +92,24 @@ func TestAdminBatchModelsLogsClearAndDelete(t *testing.T) {
 	if st, _ := call(map[string]any{"action": "put-settings", "routing_strategy": "random"}); st != 400 {
 		t.Fatalf("invalid routing_strategy status = %d, want 400", st)
 	}
+
+	// Explicit empty base_url and <= 0 log_retention must fail validate-config & put-settings,
+	// while omitting them in a partial patch must preserve existing valid values.
+	st, valEmptyBase := call(map[string]any{"action": "validate-config", "base_url": ""})
+	if st != 200 || valEmptyBase["valid"] != false {
+		t.Fatalf("validate-config empty base_url = %d %#v, want valid=false", st, valEmptyBase)
+	}
+	if st, _ := call(map[string]any{"action": "put-settings", "base_url": ""}); st != 400 {
+		t.Fatalf("put-settings empty base_url status = %d, want 400", st)
+	}
+	st, valZeroRet := call(map[string]any{"action": "validate-config", "log_retention": 0})
+	if st != 200 || valZeroRet["valid"] != false {
+		t.Fatalf("validate-config log_retention=0 = %d %#v, want valid=false", st, valZeroRet)
+	}
+	if st, _ := call(map[string]any{"action": "put-settings", "log_retention": 0}); st != 400 {
+		t.Fatalf("put-settings log_retention=0 status = %d, want 400", st)
+	}
+	if st, out := call(map[string]any{"action": "put-settings", "failover": false}); st != 200 || out["base_url"] != config.DefaultBaseURL || out["log_retention"] != float64(config.DefaultLogRetention) {
+		t.Fatalf("partial put-settings clobbered omitted fields: %d %#v", st, out)
+	}
 }

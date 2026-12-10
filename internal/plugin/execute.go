@@ -140,9 +140,9 @@ attempts:
 			entry.Attempts = attempts
 
 			headers := cloneHeaders(baseHeaders)
-			if dropAffinity && prepared.Cache.Affinity != "" {
+			entry.AffinityDropped = dropAffinity && prepared.Cache.Affinity != ""
+			if entry.AffinityDropped {
 				delete(headers, cache.PromptCacheAffinityHeader)
-				entry.AffinityDropped = true
 			}
 
 			if stream {
