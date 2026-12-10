@@ -33,16 +33,50 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  linux-amd64:
+  build-ui:
     needs: metadata
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install, check, and build web console
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web typecheck
+          pnpm --dir web test
+          pnpm --dir web build
+          test -s web/dist/index.html
+          if grep -Eiq '(<script[^>]+src=|<link[^>]+href=|@import\s+url\()["'\'']?https?://' web/dist/index.html; then
+            echo "ERROR: web/dist/index.html references external http(s) assets"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webui-bundle
+          path: web/dist/index.html
+          if-no-files-found: error
+
+  linux-amd64:
+    needs: [metadata, build-ui]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui-bundle
+          path: internal/webui/assets
       - name: Test on Debian 12
         run: |
           docker run --rm --platform linux/amd64 -v "$PWD:/src" -w /src \
             -e CGO_ENABLED=1 -e GOOS=linux -e GOARCH=amd64 \
-            golang:1.26-bookworm sh -ec 'apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && go test ./cmd/mistral'
+            golang:1.26-bookworm sh -ec 'apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && go vet ./... && go test -race -count=1 ./...'
       - name: Build Debian 12 shared library
         run: docker build --platform linux/amd64 --file Dockerfile.build --output type=local,dest=dist .
       - name: Package Linux amd64
@@ -60,10 +94,14 @@ jobs:
           if-no-files-found: error
 
   linux-arm64:
-    needs: metadata
+    needs: [metadata, build-ui]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui-bundle
+          path: internal/webui/assets
       - uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
@@ -75,7 +113,7 @@ jobs:
           docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src \
             -e CGO_ENABLED=1 -e GOOS=linux -e GOARCH=arm64 \
             golang:1.26-bookworm sh -ec \
-            'apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && go test ./cmd/mistral && go build -trimpath -buildvcs=false -buildmode=c-shared -ldflags="-s -w" -o dist/mistral.so ./cmd/mistral && chmod a+r dist/mistral.so'
+            'apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && go vet ./... && go test -race -count=1 ./... && go build -trimpath -buildvcs=false -buildmode=c-shared -ldflags="-s -w" -o dist/mistral.so ./cmd/mistral && chmod a+r dist/mistral.so'
       - name: Package Linux arm64
         shell: bash
         run: |
@@ -91,10 +129,14 @@ jobs:
           if-no-files-found: error
 
   darwin:
-    needs: metadata
+    needs: [metadata, build-ui]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui-bundle
+          path: internal/webui/assets
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -102,7 +144,9 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: '1'
-        run: go test ./cmd/mistral
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
       - name: Build macOS libraries
         shell: bash
         env:
@@ -140,10 +184,14 @@ jobs:
           if-no-files-found: error
 
   windows-amd64:
-    needs: metadata
+    needs: [metadata, build-ui]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui-bundle
+          path: internal/webui/assets
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -170,7 +218,9 @@ jobs:
           CC: gcc
         run: |
           gcc --version
-          go test ./cmd/mistral
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -race -count=1 ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           go build -trimpath -buildvcs=false -buildmode=c-shared -ldflags='-s -w' -o dist/mistral.dll ./cmd/mistral

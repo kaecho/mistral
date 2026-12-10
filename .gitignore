@@ -3,5 +3,9 @@
 *.dylib
 *.dll
 dist/
-AGENTS.md
 /mistral
+AGENTS.md
+.review/
+.playwright-cli/
+web/node_modules/
+web/dist/

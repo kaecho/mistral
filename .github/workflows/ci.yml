@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install web dependencies
+        run: pnpm --dir web install --frozen-lockfile
+      - name: Typecheck web console
+        run: pnpm --dir web typecheck
+      - name: Run web unit tests
+        run: pnpm --dir web test
+      - name: Build single-file console bundle
+        run: pnpm --dir web build
+      - name: Verify single-file bundle is self-contained
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s web/dist/index.html
+          if grep -Eiq '(<script[^>]+src=|<link[^>]+href=|@import\s+url\()["'\'']?https?://' web/dist/index.html; then
+            echo "ERROR: web/dist/index.html references external http(s) assets"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webui-bundle
+          path: web/dist/index.html
+          if-no-files-found: error
+
+  go:
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: webui-bundle
+          path: internal/webui/assets
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - name: Check formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l cmd internal)"
+          if [[ -n "$unformatted" ]]; then
+            echo "Unformatted Go files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Run go vet
+        run: go vet ./...
+      - name: Run golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.11.4
+      - name: Run Go tests with race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./...
+      - name: Build c-shared plugin
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go build -trimpath -buildvcs=false -buildmode=c-shared -ldflags='-s -w' -o /tmp/mistral.so ./cmd/mistral
+          nm -D /tmp/mistral.so | grep -q cliproxy_plugin_init
+          nm -D /tmp/mistral.so | grep -q cliproxyPluginCall
+          nm -D /tmp/mistral.so | grep -q cliproxyPluginFree
+          nm -D /tmp/mistral.so | grep -q cliproxyPluginShutdown
