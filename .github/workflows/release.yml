@@ -108,10 +108,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
+          # Note: -race (ThreadSanitizer) is unsupported under QEMU arm64 user-mode (47-bit VMA);
+          # race detection runs natively on ci.yml, linux-amd64, darwin, and windows-amd64.
           docker run --rm --platform linux/arm64 -v "$PWD:/src" -w /src \
             -e CGO_ENABLED=1 -e GOOS=linux -e GOARCH=arm64 \
             golang:1.26-bookworm sh -ec \
-            'apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && go vet ./... && go test -race -count=1 ./... && go build -trimpath -buildvcs=false -buildmode=c-shared -ldflags="-s -w" -o dist/mistral.so ./cmd/mistral && chmod a+r dist/mistral.so'
+            'apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && go vet ./... && go test -count=1 ./... && go build -trimpath -buildvcs=false -buildmode=c-shared -ldflags="-s -w" -o dist/mistral.so ./cmd/mistral && chmod a+r dist/mistral.so'
       - name: Package Linux arm64
         shell: bash
         run: |
