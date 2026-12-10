@@ -1,3 +1,3 @@
 package main
 
-const pluginVersion = "0.8.0"
+const pluginVersion = "0.8.1"

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -450,40 +449,7 @@ func (m *Manager) writeCacheToDisk(path string, snapshots map[string]QuotaSnapsh
 	if err != nil {
 		return
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp(dir, ".quota.json.*.tmp")
-	if err != nil {
-		return
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return
-	}
-	cleanup = false
+	_ = config.WriteFileAtomic(path, raw, 0o600)
 }
 
 // MarkSuspect marks credentialID as temporarily quota-paused after a 402.

@@ -161,6 +161,7 @@ type Store struct {
 	state     Settings
 	persistMu sync.Mutex
 	paths     *PathResolver
+	fileOps   atomicFileOps
 }
 
 // NewStore creates a Settings Store backed by paths.
@@ -221,8 +222,10 @@ func (s *Store) Mutate(fn func(*Settings) error) (Settings, error) {
 	return next.Clone(), nil
 }
 
-// Persist writes next into the resolved CPA config.yaml atomically while
-// creating a .mistral.bak backup and preserving file permissions (or 0o600 for new files).
+// Persist writes next into the resolved CPA config.yaml atomically (falling
+// back to an fsynced in-place overwrite for Docker single-file bind-mounts or
+// read-only parent directories) while making a best-effort .mistral.bak backup
+// and preserving file permissions (or 0o600 for new files).
 func (s *Store) Persist(next Settings) error {
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
@@ -246,51 +249,13 @@ func (s *Store) persistLocked(next Settings) error {
 	if err != nil {
 		return fmt.Errorf("%w in %s", err, path)
 	}
-	// Write a backup before modifying config.yaml; best-effort on permission-constrained dirs
-	// unless atomic write itself fails.
+	// Best-effort backup before modifying config.yaml; never fail saving if the
+	// parent directory is read-only (e.g. a single-file Docker bind-mount).
 	backupPath := path + ".mistral.bak"
-	_ = writeFileAtomic(backupPath, raw, 0o600)
+	_ = writeFileAtomicWithOps(backupPath, raw, 0o600, s.fileOps)
 
-	if err := writeFileAtomic(path, updated, mode); err != nil {
+	if err := writeFileAtomicWithOps(path, updated, mode, s.fileOps); err != nil {
 		return fmt.Errorf("write CPA config %s: %w", path, err)
 	}
-	return nil
-}
-
-func writeFileAtomic(path string, data []byte, perm fs.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
 	return nil
 }

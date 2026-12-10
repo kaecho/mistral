@@ -33,7 +33,7 @@ let state = {
   quota_monitoring: true,
   quota_refresh_seconds: 600,
   vibe_billing: true,
-  version: '0.8.0',
+  version: '0.8.1',
   credentials: [
     {
       id: 's1',
@@ -859,7 +859,7 @@ const server = createServer((req, res) => {
             reasoning_effort: body.reasoning || alias?.reasoning || 'passthrough',
             reasoning:
               'Confirmed request reached /openai/v1/chat/completions over HTTP/2 with Vibe call_type attribution intact.',
-            reply: `OK — responding from ${alias?.upstream_id || body.id} via Mistral CPA plugin v0.8.0.`,
+            reply: `OK — responding from ${alias?.upstream_id || body.id} via Mistral CPA plugin v0.8.1.`,
             prompt_tokens: 46,
             completion_tokens: 24,
             cached_tokens: 0,

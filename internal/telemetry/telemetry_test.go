@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,50 @@ func TestStoreFilteringAnalyticsPercentilesAndClear(t *testing.T) {
 	after := store.Query(LogFilter{})
 	if after.TotalStored != 0 || len(after.Logs) != 0 {
 		t.Fatalf("after clear = %#v", after)
+	}
+	entriesDir, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entriesDir {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("stray temp file in telemetry dir: %s", entry.Name())
+		}
+	}
+}
+
+func TestStoreTrimAndClearReadOnlyDirInPlaceFallback(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("real 0555 directory permission enforcement requires non-root POSIX")
+	}
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "requests.jsonl")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o755)
+	})
+
+	store := NewStore(func() string { return logPath }, func() int { return 2 })
+	for i := 0; i < 4; i++ {
+		store.Append(RequestLog{Model: "m1", Credential: "s1", Status: 200})
+	}
+	store.Trim(2)
+	res := store.Query(LogFilter{Limit: 10})
+	if res.TotalStored != 2 {
+		t.Fatalf("after Trim(2) in read-only dir: TotalStored = %d, want 2", res.TotalStored)
+	}
+
+	cleared, err := store.Clear()
+	if err != nil || cleared != 2 {
+		t.Fatalf("Clear() in read-only dir = %d, %v", cleared, err)
+	}
+	if after := store.Query(LogFilter{}); after.TotalStored != 0 {
+		t.Fatalf("after Clear() TotalStored = %d, want 0", after.TotalStored)
 	}
 }

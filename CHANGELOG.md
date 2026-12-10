@@ -2,6 +2,14 @@
 
 All notable changes to the Mistral CLIProxyAPI plugin are documented in this file.
 
+## [0.8.1] - 2026-12-10
+
+### Bug Fixes
+- Fixed `500 write CPA config /CLIProxyAPI/config.yaml: rename ...: device or resource busy` (`EBUSY`) when saving settings in Docker deployments where `config.yaml` is bind-mounted as a single file.
+- Added bind-mount and read-only parent-directory safe persistence (`config.WriteFileAtomic`): keeps atomic `CreateTemp + Sync + Rename` as the primary path and cleanly falls back to an `fsync`-ed in-place overwrite (`O_WRONLY|O_TRUNC`) when `rename` fails with `EBUSY`/`EXDEV` or `CreateTemp` fails on a read-only directory (`EACCES`/`EPERM`/`EROFS`) while the target file already exists and is writable.
+- Made `.mistral.bak` backup creation non-fatal on read-only parent directories and guaranteed temporary files are always cleaned up on failure.
+- Unified `quota.json` (`internal/billing`) and `requests.jsonl` (`internal/telemetry`) persistence onto the same bind-mount-safe `config.WriteFileAtomic` helper.
+
 ## [0.8.0] - 2026-12-10
 
 ### Architecture & Concurrency

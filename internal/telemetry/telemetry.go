@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kaecho/mistral/internal/abi"
+	"github.com/kaecho/mistral/internal/config"
 	"github.com/kaecho/mistral/internal/protocol"
 )
 
@@ -258,7 +259,7 @@ func (s *Store) trimLocked(path string, keep int) {
 		return
 	}
 	lines = lines[len(lines)-keep:]
-	_ = writeFileAtomic(path, []byte(JoinLines(lines)), 0o600)
+	_ = config.WriteFileAtomic(path, []byte(JoinLines(lines)), 0o600)
 }
 
 // Recent returns up to limit most recent RequestLog entries (newest first).
@@ -371,7 +372,7 @@ func (s *Store) Clear() (int, error) {
 	} else if os.IsNotExist(err) {
 		return 0, nil
 	}
-	if err := writeFileAtomic(path, nil, 0o600); err != nil {
+	if err := config.WriteFileAtomic(path, nil, 0o600); err != nil {
 		return 0, err
 	}
 	return cleared, nil
@@ -672,44 +673,4 @@ func JoinLines(lines []string) string {
 		builder.WriteByte('\n')
 	}
 	return builder.String()
-}
-
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-	if len(data) > 0 {
-		if _, err := tmp.Write(data); err != nil {
-			_ = tmp.Close()
-			return err
-		}
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
 }

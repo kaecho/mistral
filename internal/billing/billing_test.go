@@ -90,6 +90,49 @@ func TestQuotaCacheAtomicPersistenceAndPermissions(t *testing.T) {
 	if !ok || snap.PlanName != "EDU" || snap.Vibe == nil || snap.Vibe.UsagePercentage != 22.5 {
 		t.Fatalf("reloaded snapshot = %#v ok=%v", snap, ok)
 	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("stray temp file in quota dir: %s", entry.Name())
+		}
+	}
+}
+
+func TestQuotaCacheReadOnlyDirInPlaceFallback(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("real 0555 directory permission enforcement requires non-root POSIX")
+	}
+	dir := t.TempDir()
+	cacheFile := filepath.Join(dir, "quota.json")
+	if err := os.WriteFile(cacheFile, []byte(`{"snapshots":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o755)
+	})
+
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	mgr1 := NewManager(func() string { return cacheFile }, nil)
+	mgr1.SetClock(func() time.Time { return now })
+	mgr1.SetSnapshot("k1", QuotaSnapshot{
+		PlanName:  "Pro",
+		API:       &QuotaBudget{UsagePercentage: 42, InitialBudget: 15, Currency: "USD"},
+		FetchedAt: now,
+	})
+
+	mgr2 := NewManager(func() string { return cacheFile }, nil)
+	snap, ok := mgr2.SnapshotFor("k1")
+	if !ok || snap.PlanName != "Pro" || snap.API == nil || snap.API.UsagePercentage != 42 {
+		t.Fatalf("in-place persisted snapshot = %#v ok=%v", snap, ok)
+	}
 }
 
 func TestBillingRedactsSecretsAndClearSuspectAndMonitorShutdown(t *testing.T) {

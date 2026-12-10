@@ -14,7 +14,7 @@
 ```text
 cmd/mistral/
   main.go               Thin C-shared ABI v1 shell + cgoHostCaller adapter
-  version.go            const pluginVersion = "0.8.0" (verified by release.yml)
+  version.go            const pluginVersion = "0.8.1" (verified by release.yml)
 
 internal/
   abi/                  JSON ABI envelopes, schema clamping (min(host, 11)), HostCaller interface, redaction/truncation
@@ -56,6 +56,6 @@ Mistral's edge (Cloudflare → Kong → inference pods) exhibits two distinct ti
 
 ## Persistence & Security Invariants
 
-- **Atomic Config Updates**: All mutating management actions acquire `config.Store`'s persistence mutex, back up the existing file to `<config>.mistral.bak` (`0o600`), and atomically replace `config.yaml` via temp-file + `fsync` + `rename` preserving original permissions (or `0o600` for new files).
-- **Non-blocking Quota & Log I/O**: `quota.json` and `requests.jsonl` are written atomically with `0o600` permissions without holding hot routing mutexes during disk I/O.
+- **Atomic Config Updates**: All mutating management actions acquire `config.Store`'s persistence mutex, make a best-effort backup to `<config>.mistral.bak` (`0o600`), and atomically replace `config.yaml` via temp-file + `fsync` + `rename` preserving original permissions (or `0o600` for new files), with an `fsync`-ed in-place fallback for Docker single-file bind-mounts (`EBUSY`/`EXDEV`) or read-only parent directories (`EACCES`/`EPERM`/`EROFS`).
+- **Non-blocking Quota & Log I/O**: `quota.json` and `requests.jsonl` are written via the same bind-mount-safe `config.WriteFileAtomic` helper with `0o600` permissions without holding hot routing mutexes during disk I/O.
 - **Secret Redaction**: Plaintext API keys are redacted (`[REDACTED]`) across upstream, streaming, probe, and billing error messages, and masked (`****xxxx`) in `PublicState` and `export-config`.

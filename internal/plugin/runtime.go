@@ -57,7 +57,7 @@ type Runtime struct {
 func NewRuntime(opts Options) *Runtime {
 	ver := opts.Version
 	if ver == "" {
-		ver = "0.8.0"
+		ver = "0.8.1"
 	}
 	retryBackoff := routing.UpstreamRetryBackoff
 	if opts.UpstreamRetryBackoff != nil {

@@ -164,7 +164,7 @@ type Options struct {
 
 // NewManager creates an isolated transport Manager with zero package globals.
 func NewManager(opts Options) *Manager {
-	ua := "kaecho-mistral/0.8.0"
+	ua := "kaecho-mistral/0.8.1"
 	if strings.TrimSpace(opts.Version) != "" {
 		ua = "kaecho-mistral/" + strings.TrimSpace(opts.Version)
 	}
