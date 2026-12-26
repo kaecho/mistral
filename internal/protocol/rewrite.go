@@ -434,6 +434,10 @@ var effortByModel = map[string][]string{
 	"zai-glm-5-3":                 {"low", "high", "max"},
 	"zai-glm-5-3-flash":           {"low", "high", "max"},
 	"deepseek-v4-1-flash-1017":    {"none", "low", "high", "xhigh", "max"},
+	"mistral-5-flash":             {"low", "high", "max"},
+	"mistral-5-0-flash":           {"low", "high", "max"},
+	"mistral-5-nano":              {"low", "high", "max"},
+	"mistral-5-0-nano":            {"low", "high", "max"},
 }
 
 var defaultEffortLadder = []string{"none", "low", "medium", "high", "xhigh", "max"}
