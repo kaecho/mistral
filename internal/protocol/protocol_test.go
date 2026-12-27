@@ -282,6 +282,14 @@ func TestEffortNormalizationAndUsageReasoningTokens(t *testing.T) {
 	if got := NormalizeEffort("mistral-large-latest", "bogus"); got != "" {
 		t.Fatalf("unknown effort -> %q, want empty", got)
 	}
+	for _, model := range []string{"mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"} {
+		if got := NormalizeEffort(model, "xhigh"); got != "max" {
+			t.Fatalf("%s xhigh -> %q, want max", model, got)
+		}
+		if got := NormalizeEffort(model, "medium"); got != "high" {
+			t.Fatalf("%s medium -> %q, want high", model, got)
+		}
+	}
 
 	usage := UsageFromJSON([]byte(`{"usage":{"prompt_tokens":100,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":80},"completion_tokens_details":{"reasoning_tokens":30}}}`))
 	if usage.Prompt != 100 || usage.Completion != 50 || usage.Cached != 80 || usage.Reasoning != 30 {
